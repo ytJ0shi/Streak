@@ -1,0 +1,72 @@
+# Streak – Architecture
+
+## Goals
+- Replay-buffer game clipper for Windows 11. Hotkey saves the last N seconds (10 s – 10 min).
+- Minimal overhead **while capturing**. The UI may use more resources, but only while it is open.
+- No game injection, no memory reading, no keystroke logging. Anti-cheat safety beats features.
+
+## Processes
+| Process | Role | Lifetime |
+|---|---|---|
+| `streak.exe` | Tray, capture, audio, ring buffer, hotkey, toast, game events | Always running (autostart) |
+| `streak-ui.exe` | Settings, clip library, editor (Tauri 2 + WebView2) | Only while a window is open |
+
+They talk over a local named pipe (`\\.\pipe\streak`) with JSON messages.
+
+## Pipeline
+```
+WGC monitor capture (D3D11 BGRA)
+  → frame pacing (constant 30/60/120/144 fps)
+  → GPU convert + scale (D3D11 VideoProcessor → NV12)
+  → HW encode via FFmpeg (hevc_amf default, h264_amf, av1_amf; NVENC/QSV later)
+  → encoded packets → ring buffer (RAM ≤1.5 GB while ≥3 GB free, else SSD file; live migration)
+Audio: WASAPI process loopback per track (Game, Discord, Music, Rest) + mic (mono → centred)
+  → 48 kHz float → live Master mix → AAC-LC ~160 kbit/s per track
+Save: remux buffered packets → MP4 (1 video + 6 audio tracks + markers), no re-encode
+```
+
+## Crates (Cargo workspace)
+| Crate | Responsibility |
+|---|---|
+| `streak-core` | Config (TOML), ring buffer + storage backends, clip policy (event merging), shared types, IPC messages |
+| `streak-capture` | WGC capture, frame pacing, GPU colour conversion / scaling |
+| `streak-encode` | FFmpeg (rsmpeg) video/audio encoders, MP4 muxer, export |
+| `streak-audio` | Process loopback, session enumeration for the "Rest" track, mic, mixer, sync |
+| `streak-games` | Game detection (foreground exe), CS2 GSI server + event derivation |
+| `streak` (bin) | Orchestrator, tray, hotkey, toast (excluded from capture), autostart |
+| `streak-ui` (bin) | Tauri 2 app: settings, library, editor |
+
+## Key decisions
+- **Capture: WGC monitor capture** in v1 (borderless games). Bakes in overlays like KeyFraps. Exclusive fullscreen (DXGI Desktop Duplication) later.
+- **FFmpeg 8.1 LGPL shared** (BtbN build, `third_party/`, not committed) via `rsmpeg`. Media Foundation was rejected (hard to tune).
+- **HEVC default** for clips. AV1 on RDNA3 (VCN 4.0) pads 1080p to 1082 lines (confirmed on RX 7800 XT). The Discord export preset uses H.264.
+- **AAC-LC** audio in MP4 (best compatibility with Discord, Windows, Resolve).
+- **UI: Tauri 2.** It may use resources only while open. It gives full CSS glass (`backdrop-filter`) and reuses HTML/CSS from design mockups. The editor previews per-track audio via WebAudio from tracks remuxed per clip. Spike D verifies HEVC playback in WebView2.
+- **Own toast window** with `WDA_EXCLUDEFROMCAPTURE`, because WinRT toasts would appear in monitor captures.
+
+## M0 results (2026-12-17, RX 7800 XT, Ryzen 7 3700X)
+Details are in each `spikes/*/README.md`.
+| Spike | Result |
+|---|---|
+| A capture→encode | WGC (`windows` crate directly, since `windows-capture` can't take an external device) → VideoProcessor NV12 → `hevc_amf` via D3D11VA, one device, zero-copy. 1080p60 at 20 Mbit/s: 3–7 % of one core (≈0.2–0.4 % of the CPU), 69 MB, 0 dropped frames. Same cost as the ffmpeg CLI `gfxcapture` baseline. 144 fps and AV1 (1082 lines) work. |
+| B audio | `wasapi` 0.28 process loopback. Mapped tracks, a dynamic Rest (one INCLUDE capture per uncovered session), mic mono L=R and Master all pass the tone separation tests. 3 captures ≈4 % of one core, about 16 captures ≈11 %, 65 MB. Loopback streams don't drift against each other; the mic jitters by a few ms. |
+| C CS2 GSI | Listener + event derivation (kill, headshot, multikill, ace, death; local player only), 8 unit tests. Existing cfgs `axon` (:3000) and `medal` (:12761) are untouched; Streak defaults to :38475. Still needs an in-game test. |
+| D Tauri UI | HEVC and H.264 play hardware-decoded in WebView2, 0 dropped frames. 6 tracks via WebAudio with a constant 20–40 ms offset (fixable). Opening a clip takes ~0.5 s. RAM ~100 MB idle with the window open, ~270 MB while playing. |
+
+Known issues carried into M1:
+- bindgen with libclang 23 emits opaque FFmpeg structs. Workaround: `FFMPEG_BINDING_PATH` → `spikes/capture-encode/ffi/binding.rs` (rusty_ffmpeg's prebuilt 8.0 binding, patched for Windows errno). Replace it with an older LLVM or regenerated bindings.
+- NV12 array textures fail when `initial_pool_size > 1`. A dynamic pool (`0`) works, still zero-copy.
+- INCLUDE captures whole process trees, so a parent such as `steam.exe` of `cs2.exe` is left out of Rest.
+- Not measured yet: GPU/FPS impact in a running game, long-run leaks, default-device and monitor-mode changes.
+
+## Milestones
+| | Scope |
+|---|---|
+| M0 | Spikes: capture→AMF, per-app audio + Rest, CS2 GSI coexistence, Tauri HEVC/multitrack; anti-cheat docs |
+| M1 | Video replay buffer (RAM), hotkey → MP4, config |
+| M2 | Six audio tracks + master, mic centred, A/V sync |
+| M3 | Tray, toast, sound, autostart, game detection, RAM/SSD rules, cleanup |
+| M4 | CS2 events (kill, headshot, multikill/ace, death), streak merging, markers |
+| M5 | UI: settings + library |
+| M6 | Editor: trim, track volumes, export presets (Discord ≤20 MB, YouTube, Original) |
+| Later | Fortnite auto-detection, KeyFraps layer, exclusive fullscreen, NVENC/QSV + release for friends, noise suppression |
