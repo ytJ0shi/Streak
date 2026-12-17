@@ -1,9 +1,15 @@
-//! Streak: console replay buffer (video + six audio tracks). Saves the last `buffer_seconds` on a global hotkey.
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+//! Streak: background replay buffer (video + six audio tracks). Saves the last `buffer_seconds` on a global hotkey.
 
 mod audio;
+mod autostart;
+mod game;
 mod hotkey;
 mod pipeline;
+mod sound;
 mod sys;
+mod toast;
+mod tray;
 
 use anyhow::{Context, Result};
 use audio::{AudioContinuity, AudioPipeline, SharedAudioContinuity};
@@ -12,11 +18,15 @@ use pipeline::{Continuity, Pipeline, SharedContinuity, SharedStreams, Streams};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use streak_core::audio::Track;
 use streak_core::buffer::{ClipData, ReplayBuffer};
+use streak_core::cleanup;
 use streak_core::config::Config;
+use streak_core::storage::{Backend, StorageSetup};
+use streak_core::sysinfo;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use windows::Win32::Foundation::HANDLE;
@@ -26,6 +36,7 @@ use windows::Win32::UI::WindowsAndMessaging::{
 };
 
 const STATS_EVERY: Duration = Duration::from_secs(30);
+const MAINTAIN_EVERY: Duration = Duration::from_secs(2);
 const RETRY_DELAY: Duration = Duration::from_secs(2);
 const MAX_STARTS_PER_MIN: usize = 5;
 
@@ -42,7 +53,7 @@ fn init_logging() -> Result<tracing_appender::non_blocking::WorkerGuard> {
         .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
     tracing_subscriber::registry()
         .with(filter)
-        .with(tracing_subscriber::fmt::layer())
+        .with(sys::has_console().then(tracing_subscriber::fmt::layer))
         .with(
             tracing_subscriber::fmt::layer()
                 .with_ansi(false)
@@ -74,23 +85,54 @@ fn trim_to_common_end(clip: &mut ClipData) {
     }
 }
 
-/// Saves a clip on a worker thread; ignores the request while another save runs.
-fn trigger_save(buffer: &Arc<ReplayBuffer>, cfg: &Config, saving: &Arc<AtomicBool>) {
+/// Result of a background save, handled on the main thread.
+enum SaveEvent {
+    Done {
+        game: Option<String>,
+        secs: f64,
+        mib: f64,
+    },
+    Failed(String),
+}
+
+fn fmt_mmss(secs: f64) -> String {
+    let s = secs.round() as u64;
+    format!("{}:{:02}", s / 60, s % 60)
+}
+
+/// Saves a clip on a worker thread; returns false if nothing was started.
+fn trigger_save(
+    buffer: &Arc<ReplayBuffer>,
+    cfg: &Config,
+    saving: &Arc<AtomicBool>,
+    game: Option<String>,
+    events: &Sender<SaveEvent>,
+) -> bool {
     if saving.swap(true, Ordering::AcqRel) {
         tracing::info!("save already in progress, ignoring hotkey");
-        return;
+        return false;
     }
     let Some(mut clip) = buffer.snapshot(Duration::from_secs(u64::from(cfg.buffer_seconds))) else {
         tracing::warn!("nothing to save yet (no keyframe buffered)");
         saving.store(false, Ordering::Release);
-        return;
+        let _ = events.send(SaveEvent::Failed("Nothing buffered yet".into()));
+        sys::wake_main();
+        return false;
     };
     trim_to_common_end(&mut clip);
     let dir = cfg.resolved_clips_dir();
+    let cleanup_max = cfg
+        .storage
+        .cleanup_enabled
+        .then(|| u64::from(cfg.storage.cleanup_max_gb) << 30);
     let saving = saving.clone();
+    let events = events.clone();
     std::thread::spawn(move || {
         let t0 = Instant::now();
-        let path = dir.join(format!("Streak_Desktop_{}.mp4", sys::local_timestamp()));
+        let tag = game
+            .as_deref()
+            .map_or_else(|| "Desktop".to_string(), game::file_safe);
+        let path = dir.join(format!("Streak_{tag}_{}.mp4", sys::local_timestamp()));
         let result = std::fs::create_dir_all(&dir)
             .with_context(|| format!("creating {}", dir.display()))
             .and_then(|()| {
@@ -104,18 +146,66 @@ fn trigger_save(buffer: &Arc<ReplayBuffer>, cfg: &Config, saving: &Arc<AtomicBoo
                     _ => 0.0,
                 };
                 let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+                let mib = size as f64 / 1048576.0;
                 tracing::info!(
-                    "saved {} ({dur:.1} s, {:.1} MiB) in {:.0} ms",
+                    "saved {} ({dur:.1} s, {mib:.1} MiB) in {:.0} ms",
                     path.display(),
-                    size as f64 / 1048576.0,
                     t0.elapsed().as_secs_f64() * 1000.0
                 );
-                sys::beep_ok();
+                let _ = events.send(SaveEvent::Done {
+                    game,
+                    secs: dur,
+                    mib,
+                });
+                if let Some(max) = cleanup_max {
+                    run_cleanup(&dir, max);
+                }
             }
-            Err(e) => tracing::error!("saving clip failed: {e:#}"),
+            Err(e) => {
+                tracing::error!("saving clip failed: {e:#}");
+                let _ = events.send(SaveEvent::Failed("Could not write the clip".into()));
+            }
         }
         saving.store(false, Ordering::Release);
+        sys::wake_main();
     });
+    true
+}
+
+/// Removes the oldest non-favourite clips beyond the budget (to the Recycle Bin) and logs the result.
+fn run_cleanup(dir: &std::path::Path, max_bytes: u64) {
+    let r = cleanup::cleanup_clips_default(dir, max_bytes);
+    if r.deleted > 0 || r.failed > 0 {
+        tracing::info!(
+            "cleanup: removed {} clip(s), freed {:.1} MiB, {} failed, {} favourite(s) kept; folder {:.1} -> {:.1} MiB",
+            r.deleted,
+            r.freed_bytes as f64 / 1048576.0,
+            r.failed,
+            r.favorites_kept,
+            r.total_before as f64 / 1048576.0,
+            r.total_after as f64 / 1048576.0
+        );
+    } else {
+        tracing::info!(
+            "cleanup: nothing to remove ({:.1} MiB in folder)",
+            r.total_before as f64 / 1048576.0
+        );
+    }
+}
+
+/// "RAM 412 MB" / "SSD 1.2 GB" style description of where the buffer lives.
+fn storage_label(b: &streak_core::buffer::BufferStats) -> String {
+    match b.backend {
+        Backend::Ram => format!("RAM {:.0} MB", b.ram_bytes as f64 / 1048576.0),
+        Backend::Disk => {
+            let mb = b.disk_bytes as f64 / 1048576.0;
+            if mb >= 1024.0 {
+                format!("SSD {:.1} GB", mb / 1024.0)
+            } else {
+                format!("SSD {mb:.0} MB")
+            }
+        }
+    }
 }
 
 struct StatsReporter {
@@ -150,10 +240,13 @@ impl StatsReporter {
         let b = buffer.stats();
         let (cap, enc) = pipe.map(Pipeline::stats).unzip();
         tracing::info!(
-            "stats: buffer {:.1} s / {:.1} MiB / {} pkts | capture {:?} | encoder drops queue={} pool={} | cpu {:.1}% of one core ({:.2}% of {} threads) | ram {:.0} MiB",
+            "stats: buffer {:.1} s / {:.1} MiB / {} pkts ({:?}, ram {:.1} MiB, disk {:.1} MiB) | capture {:?} | encoder drops queue={} pool={} | cpu {:.1}% of one core ({:.2}% of {} threads) | ram {:.0} MiB",
             b.duration.as_secs_f64(),
             b.bytes as f64 / 1048576.0,
             b.packets,
+            b.backend,
+            b.ram_bytes as f64 / 1048576.0,
+            b.disk_bytes as f64 / 1048576.0,
             cap,
             enc.as_ref().map_or(0, |e| e.dropped_queue_full),
             enc.as_ref().map_or(0, |e| e.dropped_pool_exhausted),
@@ -235,21 +328,98 @@ impl Supervisor {
     }
 }
 
+/// Pauses: stops both pipelines and drops buffered footage.
+fn pause_buffer(
+    pipe: &mut Option<Pipeline>,
+    apipe: &mut Option<AudioPipeline>,
+    buffer: &ReplayBuffer,
+    cont: &SharedContinuity,
+    acont: &SharedAudioContinuity,
+) {
+    if let Some(a) = apipe.take()
+        && let Err(e) = a.shutdown()
+    {
+        tracing::warn!("{e:#}");
+    }
+    if let Some(p) = pipe.take()
+        && let Err(e) = p.shutdown()
+    {
+        tracing::warn!("{e:#}");
+    }
+    buffer.clear();
+    *cont.lock().unwrap_or_else(|e| e.into_inner()) = Continuity::default();
+    *acont.lock().unwrap_or_else(|e| e.into_inner()) = AudioContinuity::default();
+    tracing::info!("buffer paused");
+}
+
+fn open_path(program: &str, path: &std::path::Path) {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    if let Err(e) = std::process::Command::new(program)
+        .arg(path)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+    {
+        tracing::warn!("could not open {}: {e}", path.display());
+    }
+}
+
 fn main() -> Result<()> {
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    #[cfg(not(debug_assertions))]
+    if args.iter().any(|a| a == "--console") {
+        sys::attach_console();
+    }
+    sys::set_dpi_aware();
+    if !sys::acquire_single_instance() {
+        toast::notify_running_instance();
+        return Ok(());
+    }
     let _log_guard = init_logging()?;
-    let cfg = load_config()?;
+    let mut cfg = load_config()?;
+    let config_path = std::env::var_os("STREAK_CONFIG")
+        .map(PathBuf::from)
+        .map_or_else(Config::default_path, Ok)?;
     tracing::info!(
-        "Streak starting: buffer {} s, {} fps, {:?}, hotkey {}",
+        "Streak starting{}: buffer {} s, {} fps, {:?}, hotkey {}",
+        if args.iter().any(|a| a == "--autostart") {
+            " (autostart)"
+        } else {
+            ""
+        },
         cfg.buffer_seconds,
         cfg.fps,
         cfg.codec,
         cfg.hotkey_save
     );
+    if let Err(e) = autostart::set(cfg.general.autostart) {
+        tracing::warn!("autostart sync failed: {e:#}");
+    }
 
-    let buffer = Arc::new(ReplayBuffer::new(
-        Duration::from_secs(u64::from(cfg.buffer_seconds)),
-        cfg.ram_limit_mb as usize * 1024 * 1024,
-    ));
+    let setup = StorageSetup::from_config(&cfg);
+    let clips_dir = cfg.resolved_clips_dir();
+    let mut slow_disk: Option<&str> = None;
+    if sysinfo::is_ssd(&clips_dir) == Some(false) {
+        tracing::warn!(
+            "clips folder {} is on a hard disk (HDD)",
+            clips_dir.display()
+        );
+        slow_disk = Some("clips folder");
+    }
+    if sysinfo::is_ssd(&setup.buffer_dir) == Some(false) {
+        tracing::warn!(
+            "buffer folder {} is on a hard disk (HDD); disk buffering may stutter",
+            setup.buffer_dir.display()
+        );
+        slow_disk = Some("buffer folder");
+    }
+    if cfg.storage.cleanup_enabled {
+        run_cleanup(&clips_dir, u64::from(cfg.storage.cleanup_max_gb) << 30);
+    }
+    let buffer = Arc::new(
+        ReplayBuffer::with_storage(Duration::from_secs(u64::from(cfg.buffer_seconds)), setup)
+            .context("creating replay buffer")?,
+    );
     let cont: SharedContinuity = Arc::new(Mutex::new(Continuity::default()));
     let streams: SharedStreams = Arc::new(Mutex::new(Streams::default()));
     let acont: SharedAudioContinuity = Arc::new(Mutex::new(AudioContinuity::default()));
@@ -288,18 +458,59 @@ fn main() -> Result<()> {
         .and_then(|s| s.parse::<f64>().ok())
         .map(|s| Instant::now() + Duration::from_secs_f64(s));
     let mut debug_pending = debug_save_at;
+    let debug_second = std::env::var("STREAK_DEBUG_SAVE_AGAIN")
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+        .map(Duration::from_secs_f64);
+    let mut debug_second_at: Option<Instant> = None;
 
     let saving = Arc::new(AtomicBool::new(false));
     let mut stats = StatsReporter::new();
     let mut sup = Supervisor::new(None);
     let mut asup = Supervisor::new(apipe.is_none().then(|| Instant::now() + RETRY_DELAY));
 
-    tracing::info!("running; press Ctrl+C to exit");
+    let hk_label = hotkey::hotkey_label(&cfg.hotkey_save);
+    let res_label = |size: Option<(u32, u32)>| {
+        size.map_or_else(String::new, |(_, h)| format!(" · {h}p{}", cfg.fps))
+    };
+    let mut size = pipe.as_ref().map(|p| p.size);
+    let mut monitor_name = pipe
+        .as_ref()
+        .map(|p| p.monitor_name.clone())
+        .unwrap_or_default();
+    let tooltip = |paused: bool, size: Option<(u32, u32)>| {
+        if paused {
+            "Streak · Paused".to_string()
+        } else {
+            format!(
+                "Streak · Buffer {}{}",
+                fmt_mmss(f64::from(cfg.buffer_seconds)),
+                res_label(size)
+            )
+        }
+    };
+    let mut tray = match tray::Tray::new(&hk_label, cfg.general.autostart, &tooltip(false, size)) {
+        Ok(t) => Some(t),
+        Err(e) => {
+            tracing::error!("tray unavailable: {e:#}");
+            None
+        }
+    };
+    let toasts = toast::ToastHost::spawn();
+    let (ev_tx, ev_rx) = channel::<SaveEvent>();
+    let mut detector = game::GameDetector::default();
+    let mut paused = false;
+    let mut last_status = Instant::now() - Duration::from_secs(10);
+    let mut last_maintain = Instant::now();
+    let slow_disk_toast_at = Instant::now() + Duration::from_secs(3);
+    let mut slow_disk_pending = slow_disk;
+
+    tracing::info!("running; press Ctrl+C or use the tray menu to exit");
     'main: loop {
         // SAFETY: waits for window messages with no handles; the message pump below drains them.
         unsafe { MsgWaitForMultipleObjects(None::<&[HANDLE]>, false, 250, QS_ALLINPUT) };
         let mut msg = MSG::default();
-        // SAFETY: standard message pump on the thread that owns the hotkey window.
+        // SAFETY: standard message pump on the thread that owns the hotkey and tray windows.
         while unsafe { PeekMessageW(&mut msg, None, 0, 0, PM_REMOVE) }.as_bool() {
             if msg.message == WM_QUIT {
                 break 'main;
@@ -311,52 +522,202 @@ fn main() -> Result<()> {
             }
         }
 
+        detector.poll(&cfg.audio);
+
+        if last_maintain.elapsed() >= MAINTAIN_EVERY {
+            last_maintain = Instant::now();
+            buffer.maintain();
+        }
+        if slow_disk_pending.is_some() && Instant::now() >= slow_disk_toast_at {
+            let what = slow_disk_pending.take().unwrap_or_default();
+            if cfg.general.toast {
+                toasts.show(
+                    toast::Toast {
+                        kind: toast::Kind::Info,
+                        title: "Slow disk".into(),
+                        subtitle: format!("The {what} is on a hard disk; an SSD is recommended"),
+                    },
+                    &monitor_name,
+                );
+            }
+        }
+
+        let mut want_save = false;
         while let Ok(ev) = GlobalHotKeyEvent::receiver().try_recv() {
             if Some(ev.id()) == hotkey_id && ev.state() == HotKeyState::Pressed {
                 tracing::info!("hotkey pressed");
-                trigger_save(&buffer, &cfg, &saving);
+                want_save = true;
             }
         }
         if debug_pending.is_some_and(|t| Instant::now() >= t) {
             debug_pending = None;
+            debug_second_at = debug_second.map(|d| Instant::now() + d);
             tracing::info!("debug save trigger");
-            trigger_save(&buffer, &cfg, &saving);
+            want_save = true;
+        }
+        if debug_second_at.is_some_and(|t| Instant::now() >= t) {
+            debug_second_at = None;
+            tracing::info!("debug save trigger (second)");
+            want_save = true;
         }
 
-        // Pipeline supervision.
-        if let Some(p) = &pipe
-            && let Some(err) = p.failure()
-        {
-            tracing::error!("pipeline failed ({err}); restarting in {RETRY_DELAY:?}");
-            if let Some(p) = pipe.take()
-                && let Err(e) = p.shutdown()
-            {
-                tracing::warn!("{e:#}");
+        let actions = tray.as_ref().map(tray::Tray::poll).unwrap_or_default();
+        for a in actions {
+            match a {
+                tray::Action::Save => want_save = true,
+                tray::Action::Quit => break 'main,
+                tray::Action::OpenClips => {
+                    let dir = cfg.resolved_clips_dir();
+                    let _ = std::fs::create_dir_all(&dir);
+                    open_path("explorer.exe", &dir);
+                }
+                tray::Action::OpenConfig => open_path("notepad.exe", &config_path),
+                tray::Action::ToggleAutostart => {
+                    cfg.general.autostart = !cfg.general.autostart;
+                    if let Err(e) = autostart::set(cfg.general.autostart) {
+                        tracing::warn!("autostart change failed: {e:#}");
+                        cfg.general.autostart = !cfg.general.autostart;
+                    } else if let Err(e) = cfg.save_to(&config_path) {
+                        tracing::warn!("saving config failed: {e:#}");
+                    }
+                    if let Some(t) = &tray {
+                        t.set_autostart_checked(cfg.general.autostart);
+                    }
+                }
+                tray::Action::TogglePause => {
+                    paused = !paused;
+                    if paused {
+                        pause_buffer(&mut pipe, &mut apipe, &buffer, &cont, &acont);
+                    } else {
+                        tracing::info!("buffer resumed");
+                        sup.retry_at = Some(Instant::now());
+                        asup.retry_at = Some(Instant::now());
+                    }
+                    if let Some(t) = &mut tray {
+                        t.set_paused(paused);
+                        t.set_state(if paused {
+                            tray::TrayState::Idle
+                        } else {
+                            tray::TrayState::Buffering
+                        });
+                        t.set_tooltip(&tooltip(paused, size));
+                    }
+                    last_status = Instant::now() - Duration::from_secs(10);
+                }
             }
-            sup.retry_at = Some(Instant::now() + RETRY_DELAY);
         }
-        if pipe.is_none() {
-            pipe = sup.try_restart("pipeline", || {
-                Pipeline::start(&cfg, &buffer, &cont, &streams)
-            });
+        if want_save
+            && trigger_save(&buffer, &cfg, &saving, detector.name(), &ev_tx)
+            && let Some(t) = &mut tray
+        {
+            t.set_state(tray::TrayState::Saving);
         }
 
-        // Audio supervision (independent of video).
-        if let Some(a) = &mut apipe
-            && let Some(err) = a.failure()
-        {
-            tracing::error!("audio failed ({err}); restarting in {RETRY_DELAY:?}");
-            if let Some(a) = apipe.take()
-                && let Err(e) = a.shutdown()
-            {
-                tracing::warn!("{e:#}");
+        while let Ok(ev) = ev_rx.try_recv() {
+            if let Some(t) = &mut tray {
+                t.set_state(if paused {
+                    tray::TrayState::Idle
+                } else {
+                    tray::TrayState::Buffering
+                });
             }
-            asup.retry_at = Some(Instant::now() + RETRY_DELAY);
+            match ev {
+                SaveEvent::Done { game, secs, mib } => {
+                    if cfg.general.save_sound {
+                        sound::play_save();
+                    }
+                    if cfg.general.toast {
+                        toasts.show(
+                            toast::Toast {
+                                kind: toast::Kind::Saved,
+                                title: "Clip saved".into(),
+                                subtitle: format!(
+                                    "{} · {} · {:.0} MB",
+                                    game.unwrap_or_else(|| "Desktop".into()),
+                                    fmt_mmss(secs),
+                                    mib
+                                ),
+                            },
+                            &monitor_name,
+                        );
+                    }
+                }
+                SaveEvent::Failed(why) => {
+                    if cfg.general.toast {
+                        toasts.show(
+                            toast::Toast {
+                                kind: toast::Kind::Failed,
+                                title: "Save failed".into(),
+                                subtitle: why,
+                            },
+                            &monitor_name,
+                        );
+                    }
+                }
+            }
         }
-        if apipe.is_none() {
-            apipe = asup.try_restart("audio", || {
-                AudioPipeline::start(&cfg, &buffer, &streams, &acont)
-            });
+
+        if !paused {
+            // Pipeline supervision.
+            if let Some(p) = &pipe
+                && let Some(err) = p.failure()
+            {
+                tracing::error!("pipeline failed ({err}); restarting in {RETRY_DELAY:?}");
+                if let Some(p) = pipe.take()
+                    && let Err(e) = p.shutdown()
+                {
+                    tracing::warn!("{e:#}");
+                }
+                sup.retry_at = Some(Instant::now() + RETRY_DELAY);
+            }
+            if pipe.is_none() {
+                pipe = sup.try_restart("pipeline", || {
+                    Pipeline::start(&cfg, &buffer, &cont, &streams)
+                });
+            }
+
+            // Audio supervision (independent of video).
+            if let Some(a) = &mut apipe
+                && let Some(err) = a.failure()
+            {
+                tracing::error!("audio failed ({err}); restarting in {RETRY_DELAY:?}");
+                if let Some(a) = apipe.take()
+                    && let Err(e) = a.shutdown()
+                {
+                    tracing::warn!("{e:#}");
+                }
+                asup.retry_at = Some(Instant::now() + RETRY_DELAY);
+            }
+            if apipe.is_none() {
+                apipe = asup.try_restart("audio", || {
+                    AudioPipeline::start(&cfg, &buffer, &streams, &acont)
+                });
+            }
+            if let Some(p) = &pipe
+                && (size != Some(p.size) || monitor_name != p.monitor_name)
+            {
+                size = Some(p.size);
+                monitor_name.clone_from(&p.monitor_name);
+                if let Some(t) = &mut tray {
+                    t.set_tooltip(&tooltip(false, size));
+                }
+            }
+        }
+
+        if last_status.elapsed() >= Duration::from_secs(3) {
+            last_status = Instant::now();
+            if let Some(t) = &tray {
+                if paused {
+                    t.set_status("Paused");
+                } else {
+                    let b = buffer.stats();
+                    t.set_status(&format!(
+                        "Buffer {} · {}",
+                        fmt_mmss(b.duration.as_secs_f64()),
+                        storage_label(&b)
+                    ));
+                }
+            }
         }
 
         if stats.last_at.elapsed() >= STATS_EVERY {
@@ -365,6 +726,7 @@ fn main() -> Result<()> {
     }
 
     tracing::info!("shutting down");
+    drop(tray);
     drop(manager);
     if let Some(a) = apipe.take() {
         match a.shutdown() {
@@ -382,5 +744,6 @@ fn main() -> Result<()> {
     while saving.load(Ordering::Acquire) && t.elapsed() < Duration::from_secs(15) {
         std::thread::sleep(Duration::from_millis(100));
     }
+    buffer.shutdown();
     Ok(())
 }

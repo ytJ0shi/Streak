@@ -83,6 +83,30 @@ fn parse_key(lower: &str) -> Option<Code> {
     Code::from_str(&name).ok()
 }
 
+/// Display form of a hotkey string: `alt+f9` -> `Alt+F9`, `strg + shift + z` -> `Ctrl+Shift+Z`.
+pub fn hotkey_label(s: &str) -> String {
+    s.split('+')
+        .map(|p| {
+            let p = p.trim();
+            let lower = p.to_ascii_lowercase();
+            match lower.as_str() {
+                "ctrl" | "control" | "strg" => "Ctrl".to_string(),
+                "alt" => "Alt".to_string(),
+                "shift" => "Shift".to_string(),
+                "win" | "windows" | "super" | "meta" | "cmd" => "Win".to_string(),
+                _ if lower.len() <= 3 => lower.to_uppercase(),
+                _ => {
+                    let mut c = lower.chars();
+                    c.next()
+                        .map(|f| f.to_uppercase().collect::<String>() + c.as_str())
+                        .unwrap_or_default()
+                }
+            }
+        })
+        .collect::<Vec<_>>()
+        .join("+")
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -133,5 +157,12 @@ mod tests {
         assert!(parse_hotkey("A+B").is_err());
         assert!(parse_hotkey("Ctrl+F25").is_err());
         assert!(parse_hotkey("Ctrl+Banana").is_err());
+    }
+
+    #[test]
+    fn labels() {
+        assert_eq!(hotkey_label("alt+f9"), "Alt+F9");
+        assert_eq!(hotkey_label(" strg + SHIFT+z "), "Ctrl+Shift+Z");
+        assert_eq!(hotkey_label("ctrl+space"), "Ctrl+Space");
     }
 }

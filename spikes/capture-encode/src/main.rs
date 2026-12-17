@@ -55,7 +55,12 @@ fn ft(f: FILETIME) -> f64 {
 
 fn cpu_seconds() -> f64 {
     unsafe {
-        let (mut c, mut e, mut k, mut u) = (FILETIME::default(), FILETIME::default(), FILETIME::default(), FILETIME::default());
+        let (mut c, mut e, mut k, mut u) = (
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+            FILETIME::default(),
+        );
         let _ = GetProcessTimes(GetCurrentProcess(), &mut c, &mut e, &mut k, &mut u);
         ft(k) + ft(u)
     }
@@ -66,7 +71,10 @@ fn mem_mb() -> (f64, f64) {
         let mut m = PROCESS_MEMORY_COUNTERS::default();
         m.cb = size_of::<PROCESS_MEMORY_COUNTERS>() as u32;
         let _ = GetProcessMemoryInfo(GetCurrentProcess(), &mut m, m.cb);
-        (m.WorkingSetSize as f64 / 1048576.0, m.PeakWorkingSetSize as f64 / 1048576.0)
+        (
+            m.WorkingSetSize as f64 / 1048576.0,
+            m.PeakWorkingSetSize as f64 / 1048576.0,
+        )
     }
 }
 
@@ -74,7 +82,15 @@ fn mem_mb() -> (f64, f64) {
 struct Sleeper(HANDLE);
 impl Sleeper {
     fn new() -> Self {
-        Self(unsafe { CreateWaitableTimerExW(None, None, CREATE_WAITABLE_TIMER_HIGH_RESOLUTION, TIMER_ALL_ACCESS.0).unwrap() })
+        Self(unsafe {
+            CreateWaitableTimerExW(
+                None,
+                None,
+                CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,
+                TIMER_ALL_ACCESS.0,
+            )
+            .unwrap()
+        })
     }
     fn until(&self, deadline: Instant) {
         let now = Instant::now();
@@ -90,13 +106,19 @@ impl Sleeper {
 }
 impl Drop for Sleeper {
     fn drop(&mut self) {
-        unsafe { let _ = CloseHandle(self.0); }
+        unsafe {
+            let _ = CloseHandle(self.0);
+        }
     }
 }
 
 fn main() -> Result<()> {
     let a = Args::parse();
-    std::fs::create_dir_all(std::path::Path::new(&a.out).parent().unwrap_or(".".as_ref()))?;
+    std::fs::create_dir_all(
+        std::path::Path::new(&a.out)
+            .parent()
+            .unwrap_or(".".as_ref()),
+    )?;
     unsafe { RoInitialize(RO_INIT_MULTITHREADED)? };
 
     let gpu = d3d::create_gpu()?;
@@ -108,15 +130,26 @@ fn main() -> Result<()> {
         }
         None => (sw, sh),
     };
-    println!("GPU: {} | monitor {sw}x{sh} -> encode {ow}x{oh} @ {} fps | {} {:.1} Mbit/s rc={} q={} usage={}",
-        gpu.adapter_name, a.fps, a.codec, a.bitrate, a.rc, a.quality, a.usage);
+    println!(
+        "GPU: {} | monitor {sw}x{sh} -> encode {ow}x{oh} @ {} fps | {} {:.1} Mbit/s rc={} q={} usage={}",
+        gpu.adapter_name, a.fps, a.codec, a.bitrate, a.rc, a.quality, a.usage
+    );
 
     let mut conv = d3d::Converter::new(&gpu, (sw, sh), (ow, oh), a.fps)?;
-    let enc = enc::Encoder::new(&gpu.device, &enc::EncConfig {
-        codec: a.codec.clone(), width: ow as i32, height: oh as i32, fps: a.fps as i32,
-        bitrate: (a.bitrate * 1e6) as i64, rc: a.rc.clone(), quality: a.quality.clone(),
-        usage: a.usage.clone(), out_path: a.out.clone(),
-    })?;
+    let enc = enc::Encoder::new(
+        &gpu.device,
+        &enc::EncConfig {
+            codec: a.codec.clone(),
+            width: ow as i32,
+            height: oh as i32,
+            fps: a.fps as i32,
+            bitrate: (a.bitrate * 1e6) as i64,
+            rc: a.rc.clone(),
+            quality: a.quality.clone(),
+            usage: a.usage.clone(),
+            out_path: a.out.clone(),
+        },
+    )?;
     let cap = capture::Capture::start(&gpu, a.cursor, a.border)?;
     println!("capture started, border disabled: {}", cap.border_disabled);
 
@@ -137,7 +170,8 @@ fn main() -> Result<()> {
     let period = Duration::from_secs_f64(1.0 / a.fps as f64);
     let total = a.seconds as u64 * a.fps as u64;
     let sleeper = Sleeper::new();
-    let (mut emitted, mut dup, mut skipped, mut pool_miss, mut late) = (0u64, 0u64, 0u64, 0u64, 0u64);
+    let (mut emitted, mut dup, mut skipped, mut pool_miss, mut late) =
+        (0u64, 0u64, 0u64, 0u64, 0u64);
     let cpu0 = cpu_seconds();
     let t0 = Instant::now();
     let mut n: u64 = 0;
@@ -150,19 +184,34 @@ fn main() -> Result<()> {
             skipped += cur - n;
             late += 1;
             n = cur;
-            if n >= total { break; }
+            if n >= total {
+                break;
+            }
         }
-        let Some((_frame, tex, fresh)) = cap.take() else { n += 1; continue };
-        if !fresh { dup += 1; }
+        let Some((_frame, tex, fresh)) = cap.take() else {
+            n += 1;
+            continue;
+        };
+        if !fresh {
+            dup += 1;
+        }
         match enc::alloc_frame(&mut pool, ow as i32, oh as i32) {
             Ok((mut f, t, idx)) => {
-                let dst = unsafe { windows::Win32::Graphics::Direct3D11::ID3D11Texture2D::from_raw_borrowed(&t).unwrap() };
+                let dst = unsafe {
+                    windows::Win32::Graphics::Direct3D11::ID3D11Texture2D::from_raw_borrowed(&t)
+                        .unwrap()
+                };
                 conv.convert(&tex, dst, idx)?;
                 f.set_pts(n as i64);
-                if tx.send(enc::SendFrame(f)).is_err() { break; }
+                if tx.send(enc::SendFrame(f)).is_err() {
+                    break;
+                }
                 emitted += 1;
             }
-            Err(_) => { pool_miss += 1; skipped += 1; }
+            Err(_) => {
+                pool_miss += 1;
+                skipped += 1;
+            }
         }
         n += 1;
     }
@@ -172,14 +221,32 @@ fn main() -> Result<()> {
     cap.stop();
     drop(tx);
     let r = handle.join().expect("encoder thread")?;
-    let cores = std::thread::available_parallelism().map(|n| n.get()).unwrap_or(1);
+    let cores = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1);
 
     println!("--- result ---");
-    println!("wall {wall:.2}s | process CPU {cpu:.2}s = {:.1}% of one core ({:.2}% of {cores} logical)", cpu / wall * 100.0, cpu / wall * 100.0 / cores as f64);
+    println!(
+        "wall {wall:.2}s | process CPU {cpu:.2}s = {:.1}% of one core ({:.2}% of {cores} logical)",
+        cpu / wall * 100.0,
+        cpu / wall * 100.0 / cores as f64
+    );
     println!("working set {ws:.0} MB (peak {peak:.0} MB)");
-    println!("ticks {total} | emitted {emitted} | duplicated(no new capture) {dup} | dropped/skipped {skipped} (late wakeups {late}, pool exhausted {pool_miss})");
-    println!("WGC frames arrived {} | superseded before use {} (expected > 0 when capture rate > output fps)", cap.stats.arrived.load(Ordering::Relaxed), cap.stats.superseded.load(Ordering::Relaxed));
-    println!("packets {} | keyframes {} | {:.2} MB | avg {:.2} Mbit/s", r.packets, r.keyframes, r.bytes as f64 / 1048576.0, r.bytes as f64 * 8.0 / wall / 1e6);
+    println!(
+        "ticks {total} | emitted {emitted} | duplicated(no new capture) {dup} | dropped/skipped {skipped} (late wakeups {late}, pool exhausted {pool_miss})"
+    );
+    println!(
+        "WGC frames arrived {} | superseded before use {} (expected > 0 when capture rate > output fps)",
+        cap.stats.arrived.load(Ordering::Relaxed),
+        cap.stats.superseded.load(Ordering::Relaxed)
+    );
+    println!(
+        "packets {} | keyframes {} | {:.2} MB | avg {:.2} Mbit/s",
+        r.packets,
+        r.keyframes,
+        r.bytes as f64 / 1048576.0,
+        r.bytes as f64 * 8.0 / wall / 1e6
+    );
     println!("output: {}", a.out);
     Ok(())
 }
