@@ -1,0 +1,28 @@
+<!doctype html>
+<html><head><meta charset="UTF-8"/><title>Streak UI spike</title>
+<meta name="viewport" content="width=device-width, initial-scale=1.0"/></head>
+<body>
+<div id="bg"></div>
+<main>
+  <section class="glass" id="player">
+    <video id="v" muted playsinline preload="auto"></video>
+    <div class="row">
+      <button id="playbtn">Play</button>
+      <input id="seek" type="range" min="0" max="1000" value="0" style="flex:1"/>
+      <span id="time">0.00</span>
+    </div>
+  </section>
+  <section class="glass" id="side">
+    <h3>Clip</h3>
+    <div class="row"><select id="clipsel"><option value="hevc">HEVC (hevc_amf)</option><option value="h264">H.264 (h264_amf)</option></select>
+    <button id="load">Load</button></div>
+    <h3>Tracks</h3>
+    <div id="tracks"></div>
+    <h3>Window effect</h3>
+    <div class="row"><button data-fx="mica">Mica</button><button data-fx="acrylic">Acrylic</button><button data-fx="tabbed">Tabbed</button><button data-fx="none">None</button></div>
+    <h3>Status</h3>
+    <pre id="log"></pre>
+  </section>
+</main>
+<script type="module" src="/src/main.ts"></script>
+</body></html>

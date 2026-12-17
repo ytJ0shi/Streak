@@ -1,0 +1,9 @@
+[package]
+name = "spike-gsi"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+
+[dependencies]
+tiny_http = "0.12"
+serde_json = "1"

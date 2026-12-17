@@ -1,0 +1,13 @@
+# Streak – project notes
+
+- Architecture and milestones: `docs/ARCHITECTURE.md`. Keep it in sync with major decisions.
+- Target: Windows 11 x64, Rust stable (MSVC). Dev GPU: AMD RX 7800 XT (AMF).
+- FFmpeg 8.1 LGPL shared build lives in `third_party/ffmpeg-n8.1-latest-win64-lgpl-shared-8.1/` (gitignored; BtbN release asset `ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip`). Build env vars are set in `.cargo/config.toml`. The DLLs must sit next to the exe or be on PATH at runtime.
+- libclang (bindgen) comes from LLVM at `C:\Program Files\LLVM\bin`. libclang 23 generates broken FFmpeg bindings, so `FFMPEG_BINDING_PATH` points at a prebuilt binding (see ARCHITECTURE.md, "M0 results"). After editing it, run `cargo clean -p rusty_ffmpeg -p rsmpeg`.
+- To run binaries that use FFmpeg, put `third_party\...\bin` on PATH (see `spikes/capture-encode/run.ps1`).
+
+## Hard rules
+- Never inject into, hook, open handles to, or read memory of game processes. Never log keystrokes.
+- Before supporting a new game, write `docs/anticheat/<game>.md` and get it reviewed.
+- Capture-path code must stay GPU-resident (no CPU readback of frames).
+- Anything visible on screen from Streak itself (toasts) uses `WDA_EXCLUDEFROMCAPTURE`.
