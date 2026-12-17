@@ -1,18 +1,21 @@
-//! Streak M1: console replay buffer. Saves the last `buffer_seconds` on a global hotkey.
+//! Streak: console replay buffer (video + six audio tracks). Saves the last `buffer_seconds` on a global hotkey.
 
+mod audio;
 mod hotkey;
 mod pipeline;
 mod sys;
 
 use anyhow::{Context, Result};
+use audio::{AudioContinuity, AudioPipeline, SharedAudioContinuity};
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
-use pipeline::{Continuity, Pipeline, SharedContinuity};
+use pipeline::{Continuity, Pipeline, SharedContinuity, SharedStreams, Streams};
 use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
-use streak_core::buffer::ReplayBuffer;
+use streak_core::audio::Track;
+use streak_core::buffer::{ClipData, ReplayBuffer};
 use streak_core::config::Config;
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
@@ -56,17 +59,33 @@ fn load_config() -> Result<Config> {
     }
 }
 
+/// Audio reaches the buffer ~100 ms after video (capture and encoder latency). Cut every stream at the
+/// earliest "newest packet" so all tracks end together instead of video trailing the audio.
+fn trim_to_common_end(clip: &mut ClipData) {
+    let mut newest: Vec<(u32, i64)> = Vec::new();
+    for p in &clip.packets {
+        match newest.iter_mut().find(|(s, _)| *s == p.stream) {
+            Some((_, t)) => *t = (*t).max(p.ts_us),
+            None => newest.push((p.stream, p.ts_us)),
+        }
+    }
+    if let Some(cut) = newest.iter().map(|(_, t)| *t).min() {
+        clip.packets.retain(|p| p.ts_us <= cut);
+    }
+}
+
 /// Saves a clip on a worker thread; ignores the request while another save runs.
 fn trigger_save(buffer: &Arc<ReplayBuffer>, cfg: &Config, saving: &Arc<AtomicBool>) {
     if saving.swap(true, Ordering::AcqRel) {
         tracing::info!("save already in progress, ignoring hotkey");
         return;
     }
-    let Some(clip) = buffer.snapshot(Duration::from_secs(u64::from(cfg.buffer_seconds))) else {
+    let Some(mut clip) = buffer.snapshot(Duration::from_secs(u64::from(cfg.buffer_seconds))) else {
         tracing::warn!("nothing to save yet (no keyframe buffered)");
         saving.store(false, Ordering::Release);
         return;
     };
+    trim_to_common_end(&mut clip);
     let dir = cfg.resolved_clips_dir();
     let saving = saving.clone();
     std::thread::spawn(move || {
@@ -102,6 +121,7 @@ fn trigger_save(buffer: &Arc<ReplayBuffer>, cfg: &Config, saving: &Arc<AtomicBoo
 struct StatsReporter {
     last_at: Instant,
     last_cpu: u64,
+    last_aac: Duration,
     cores: f64,
 }
 
@@ -110,11 +130,17 @@ impl StatsReporter {
         Self {
             last_at: Instant::now(),
             last_cpu: sys::process_cpu_100ns(),
+            last_aac: Duration::ZERO,
             cores: std::thread::available_parallelism().map_or(1.0, |n| n.get() as f64),
         }
     }
 
-    fn report(&mut self, buffer: &ReplayBuffer, pipe: Option<&Pipeline>) {
+    fn report(
+        &mut self,
+        buffer: &ReplayBuffer,
+        pipe: Option<&Pipeline>,
+        audio: Option<&AudioPipeline>,
+    ) {
         let now = Instant::now();
         let cpu = sys::process_cpu_100ns();
         let wall = now.duration_since(self.last_at).as_secs_f64().max(1e-3);
@@ -136,6 +162,29 @@ impl StatsReporter {
             self.cores,
             sys::working_set_bytes() as f64 / 1048576.0
         );
+        if let Some(a) = audio {
+            let (st, busy, dropped) = a.stats();
+            let aac_pct = busy.saturating_sub(self.last_aac).as_secs_f64() / wall * 100.0;
+            self.last_aac = busy;
+            let per_track = |f: &dyn Fn(&streak_audio::TrackStats) -> u64| {
+                Track::ALL
+                    .iter()
+                    .map(|t| format!("{}={}", t.title(), f(st.track(*t))))
+                    .collect::<Vec<_>>()
+                    .join(" ")
+            };
+            tracing::info!(
+                "audio: sources [{}] | drift corrections [{}] | late dropped frames [{}] | chunks dropped capture={} aac={} | aac busy {:.1}%",
+                per_track(&|t| u64::from(t.active_sources)),
+                per_track(&|t| t.drift_corrections),
+                per_track(&|t| t.late_dropped_frames),
+                st.chunks_dropped,
+                dropped,
+                aac_pct
+            );
+        } else {
+            tracing::info!("audio: not running");
+        }
     }
 }
 
@@ -146,12 +195,14 @@ struct Supervisor {
 }
 
 impl Supervisor {
-    fn try_restart(
-        &mut self,
-        cfg: &Config,
-        buffer: &Arc<ReplayBuffer>,
-        cont: &SharedContinuity,
-    ) -> Option<Pipeline> {
+    fn new(retry_at: Option<Instant>) -> Self {
+        Self {
+            retry_at,
+            starts: VecDeque::from([Instant::now()]),
+        }
+    }
+
+    fn try_restart<T>(&mut self, what: &str, start: impl FnOnce() -> Result<T>) -> Option<T> {
         let now = Instant::now();
         if self.retry_at.is_none_or(|t| now < t) {
             return None;
@@ -164,19 +215,19 @@ impl Supervisor {
             self.starts.pop_front();
         }
         if self.starts.len() >= MAX_STARTS_PER_MIN {
-            tracing::warn!("too many restart attempts, waiting");
+            tracing::warn!("{what}: too many restart attempts, waiting");
             self.retry_at = Some(now + Duration::from_secs(10));
             return None;
         }
         self.starts.push_back(now);
-        match Pipeline::start(cfg, buffer, cont) {
+        match start() {
             Ok(p) => {
-                tracing::info!("pipeline restarted");
+                tracing::info!("{what} restarted");
                 self.retry_at = None;
                 Some(p)
             }
             Err(e) => {
-                tracing::error!("restart failed: {e:#}");
+                tracing::error!("{what} restart failed: {e:#}");
                 self.retry_at = Some(now + RETRY_DELAY);
                 None
             }
@@ -200,7 +251,18 @@ fn main() -> Result<()> {
         cfg.ram_limit_mb as usize * 1024 * 1024,
     ));
     let cont: SharedContinuity = Arc::new(Mutex::new(Continuity::default()));
-    let mut pipe = Some(Pipeline::start(&cfg, &buffer, &cont).context("starting pipeline")?);
+    let streams: SharedStreams = Arc::new(Mutex::new(Streams::default()));
+    let acont: SharedAudioContinuity = Arc::new(Mutex::new(AudioContinuity::default()));
+    let mut pipe =
+        Some(Pipeline::start(&cfg, &buffer, &cont, &streams).context("starting pipeline")?);
+    // Audio is optional: without it Streak records video-only clips and retries in the background.
+    let mut apipe = match AudioPipeline::start(&cfg, &buffer, &streams, &acont) {
+        Ok(a) => Some(a),
+        Err(e) => {
+            tracing::warn!("audio unavailable, recording video only (retrying): {e:#}");
+            None
+        }
+    };
 
     sys::install_ctrl_handler();
 
@@ -229,10 +291,8 @@ fn main() -> Result<()> {
 
     let saving = Arc::new(AtomicBool::new(false));
     let mut stats = StatsReporter::new();
-    let mut sup = Supervisor {
-        retry_at: None,
-        starts: VecDeque::from([Instant::now()]),
-    };
+    let mut sup = Supervisor::new(None);
+    let mut asup = Supervisor::new(apipe.is_none().then(|| Instant::now() + RETRY_DELAY));
 
     tracing::info!("running; press Ctrl+C to exit");
     'main: loop {
@@ -276,16 +336,42 @@ fn main() -> Result<()> {
             sup.retry_at = Some(Instant::now() + RETRY_DELAY);
         }
         if pipe.is_none() {
-            pipe = sup.try_restart(&cfg, &buffer, &cont);
+            pipe = sup.try_restart("pipeline", || {
+                Pipeline::start(&cfg, &buffer, &cont, &streams)
+            });
+        }
+
+        // Audio supervision (independent of video).
+        if let Some(a) = &mut apipe
+            && let Some(err) = a.failure()
+        {
+            tracing::error!("audio failed ({err}); restarting in {RETRY_DELAY:?}");
+            if let Some(a) = apipe.take()
+                && let Err(e) = a.shutdown()
+            {
+                tracing::warn!("{e:#}");
+            }
+            asup.retry_at = Some(Instant::now() + RETRY_DELAY);
+        }
+        if apipe.is_none() {
+            apipe = asup.try_restart("audio", || {
+                AudioPipeline::start(&cfg, &buffer, &streams, &acont)
+            });
         }
 
         if stats.last_at.elapsed() >= STATS_EVERY {
-            stats.report(&buffer, pipe.as_ref());
+            stats.report(&buffer, pipe.as_ref(), apipe.as_ref());
         }
     }
 
     tracing::info!("shutting down");
     drop(manager);
+    if let Some(a) = apipe.take() {
+        match a.shutdown() {
+            Ok(()) => tracing::info!("audio stopped"),
+            Err(e) => tracing::warn!("{e:#}"),
+        }
+    }
     if let Some(p) = pipe.take() {
         match p.shutdown() {
             Ok(s) => tracing::info!("encoder finished: {s:?}"),

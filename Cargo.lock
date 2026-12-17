@@ -802,6 +802,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "global-hotkey",
+ "streak-audio",
  "streak-capture",
  "streak-core",
  "streak-encode",
@@ -809,6 +810,19 @@ dependencies = [
  "tracing-appender",
  "tracing-subscriber",
  "windows",
+]
+
+[[package]]
+name = "streak-audio"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "streak-core",
+ "tracing",
+ "tracing-subscriber",
+ "wasapi",
+ "windows",
+ "windows-core",
 ]
 
 [[package]]

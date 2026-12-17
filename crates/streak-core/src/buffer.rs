@@ -210,7 +210,8 @@ impl ReplayBuffer {
         let packets: Vec<Packet> = g
             .packets
             .iter()
-            .skip((kf.seq - g.base_seq) as usize)
+            // Not skipped by sequence number: audio of the keyframe's instant is usually pushed before the
+            // video keyframe itself (encoder latency), so select purely by timestamp.
             .filter(|p| p.ts_us >= kf.ts_us)
             .cloned()
             .collect();

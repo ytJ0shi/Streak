@@ -3,7 +3,7 @@ name = "streak"
 edition.workspace = true
 version.workspace = true
 publish.workspace = true
-description = "Streak replay-buffer app (console, M1)"
+description = "Streak replay-buffer app (console)"
 build = "build.rs"
 
 [dependencies]
@@ -12,6 +12,7 @@ tracing.workspace = true
 streak-core = { path = "../streak-core" }
 streak-capture = { path = "../streak-capture" }
 streak-encode = { path = "../streak-encode" }
+streak-audio = { path = "../streak-audio" }
 global-hotkey = "0.7"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"

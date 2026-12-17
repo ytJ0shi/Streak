@@ -215,6 +215,10 @@ fn build_codecpar(s: &StreamInfo) -> Result<AVCodecParameters> {
                 (*p).codec_type = ffi::AVMEDIA_TYPE_AUDIO;
                 (*p).sample_rate = s.sample_rate as i32;
                 (*p).format = ffi::AV_SAMPLE_FMT_FLTP;
+                if s.codec_name == "aac" {
+                    (*p).frame_size = 1024;
+                    (*p).profile = ffi::AV_PROFILE_AAC_LOW as i32;
+                }
                 ffi::av_channel_layout_default(&mut (*p).ch_layout, s.channels as i32);
             }
         }
