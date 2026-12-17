@@ -67,7 +67,7 @@ Known issues carried into M1:
 |---|---|
 | M0 ✅ | Spikes: capture→AMF, per-app audio + Rest, CS2 GSI coexistence, Tauri HEVC/multitrack; anti-cheat docs |
 | M1 ✅ | Video replay buffer (RAM), hotkey → MP4, config. Console app `streak.exe`: ~0.4 % CPU, ~115 MB with a 20 s buffer at 1080p60 |
-| M2 | Six audio tracks + master, mic centred, A/V sync |
+| M2 ✅ | Six audio tracks + master, mic centred, A/V sync. Clips: 1 HEVC + 6 AAC (Master default), audio within ~10 ms of video. ~1.4 % CPU total, ~125 MB. Windows system sounds (no app process) are not in the System track. Possible optimisation: skip encoding silent tracks (AAC is about half the CPU) |
 | M3 | Tray, toast, sound, autostart, game detection, RAM/SSD rules, cleanup |
 | M4 | CS2 events (kill, headshot, multikill/ace, death), streak merging, markers |
 | M5 | UI: settings + library |

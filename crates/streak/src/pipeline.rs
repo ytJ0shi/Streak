@@ -18,6 +18,33 @@ pub struct Continuity {
 
 pub type SharedContinuity = Arc<Mutex<Continuity>>;
 
+/// Stream layout of the replay buffer: video (index 0) plus the audio streams once audio runs.
+#[derive(Default)]
+pub struct Streams {
+    video: Option<StreamInfo>,
+    audio: Vec<StreamInfo>,
+}
+
+pub type SharedStreams = Arc<Mutex<Streams>>;
+
+impl Streams {
+    fn publish(&self, buffer: &ReplayBuffer) {
+        let mut v: Vec<StreamInfo> = self.video.iter().cloned().collect();
+        v.extend(self.audio.iter().cloned());
+        buffer.set_streams(v);
+    }
+
+    pub fn set_video(&mut self, info: StreamInfo, buffer: &ReplayBuffer) {
+        self.video = Some(info);
+        self.publish(buffer);
+    }
+
+    pub fn set_audio(&mut self, infos: Vec<StreamInfo>, buffer: &ReplayBuffer) {
+        self.audio = infos;
+        self.publish(buffer);
+    }
+}
+
 pub struct Pipeline {
     session: CaptureSession,
     enc: VideoEncoder,
@@ -76,6 +103,7 @@ impl Pipeline {
         cfg: &Config,
         buffer: &Arc<ReplayBuffer>,
         cont: &SharedContinuity,
+        streams: &SharedStreams,
     ) -> Result<Pipeline> {
         let monitor = pick_monitor(cfg)?;
         let (w, h) = cfg.resolution.target_size(monitor.width, monitor.height);
@@ -138,7 +166,10 @@ impl Pipeline {
             buffer.clear();
             *cont.lock().unwrap_or_else(|e| e.into_inner()) = Continuity::default();
         }
-        buffer.set_streams(vec![info.clone()]);
+        streams
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .set_video(info.clone(), buffer);
 
         let handle = enc.handle();
         let session = CaptureSession::start_with(
