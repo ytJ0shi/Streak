@@ -1181,6 +1181,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "streak-games"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "streak-core",
+ "tempfile",
+ "tiny_http",
+ "tracing",
+ "windows",
+]
+
+[[package]]
 name = "strict-num"
 version = "0.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"

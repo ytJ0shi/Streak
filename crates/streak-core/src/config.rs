@@ -152,6 +152,100 @@ impl AudioConfig {
     }
 }
 
+/// What to do when a game event happens.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+pub enum EventAction {
+    Off,
+    /// Record a marker only (shown in clips saved by hotkey).
+    #[default]
+    Marker,
+    /// Record a marker and automatically save a clip.
+    AutoSave,
+}
+
+/// Per-game event settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GameEventsConfig {
+    pub enabled: bool,
+    pub kill: EventAction,
+    pub headshot: EventAction,
+    pub multikill: EventAction,
+    pub ace: EventAction,
+    pub death: EventAction,
+    /// Seconds before the first event included in an auto clip (1..=120).
+    pub pre_seconds: u32,
+    /// Seconds after the last event included in an auto clip (0..=60).
+    pub post_seconds: u32,
+    /// Events closer than this many seconds are merged into one clip (1..=30).
+    pub merge_seconds: u32,
+}
+
+impl Default for GameEventsConfig {
+    fn default() -> Self {
+        Self {
+            enabled: true,
+            kill: EventAction::AutoSave,
+            headshot: EventAction::AutoSave,
+            multikill: EventAction::AutoSave,
+            ace: EventAction::AutoSave,
+            death: EventAction::Marker,
+            pre_seconds: 10,
+            post_seconds: 5,
+            merge_seconds: 5,
+        }
+    }
+}
+
+impl GameEventsConfig {
+    pub fn validate(&mut self) {
+        self.pre_seconds = self.pre_seconds.clamp(1, 120);
+        self.post_seconds = self.post_seconds.min(60);
+        self.merge_seconds = self.merge_seconds.clamp(1, 30);
+    }
+}
+
+/// Game State Integration listener settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GsiConfig {
+    pub port: u16,
+    /// Auth token written to the game cfg; generated on first install when `None`.
+    pub token: Option<String>,
+}
+
+impl Default for GsiConfig {
+    fn default() -> Self {
+        Self {
+            port: 38475,
+            token: None,
+        }
+    }
+}
+
+/// Settings for supported games.
+#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GamesConfig {
+    pub cs2: GameEventsConfig,
+    pub gsi: GsiConfig,
+}
+
+impl GamesConfig {
+    pub fn validate(&mut self) {
+        self.cs2.validate();
+        if self.gsi.port == 0 {
+            self.gsi.port = GsiConfig::default().port;
+        }
+        self.gsi.token = self
+            .gsi
+            .token
+            .take()
+            .map(|t| t.trim().to_string())
+            .filter(|t| !t.is_empty());
+    }
+}
+
 const MIN_BITRATE_KBPS: u32 = 500;
 const MAX_BITRATE_KBPS: u32 = 200_000;
 const DEFAULT_HOTKEY: &str = "Alt+F9";
@@ -181,6 +275,7 @@ pub struct Config {
     pub audio: AudioConfig,
     pub general: GeneralConfig,
     pub storage: StorageConfig,
+    pub games: GamesConfig,
 }
 
 /// App behaviour settings.
@@ -244,6 +339,7 @@ impl Default for Config {
             audio: AudioConfig::default(),
             general: GeneralConfig::default(),
             storage: StorageConfig::default(),
+            games: GamesConfig::default(),
         }
     }
 }
@@ -314,6 +410,7 @@ impl Config {
         self.min_free_ram_mb = self.min_free_ram_mb.min(65_536);
         self.audio.validate();
         self.storage.cleanup_max_gb = self.storage.cleanup_max_gb.clamp(1, 10_000);
+        self.games.validate();
     }
 
     /// Clip folder, defaulting to `<exe dir>\Clips`.
@@ -348,6 +445,37 @@ impl Config {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn games_defaults_and_validate() {
+        let mut cfg = Config::default();
+        assert_eq!(cfg.games.cs2.death, EventAction::Marker);
+        assert_eq!(cfg.games.cs2.ace, EventAction::AutoSave);
+        assert_eq!(cfg.games.gsi.port, 38475);
+        cfg.games.cs2.pre_seconds = 0;
+        cfg.games.cs2.post_seconds = 999;
+        cfg.games.cs2.merge_seconds = 99;
+        cfg.games.gsi.port = 0;
+        cfg.games.gsi.token = Some("  ".into());
+        cfg.validate();
+        assert_eq!(cfg.games.cs2.pre_seconds, 1);
+        assert_eq!(cfg.games.cs2.post_seconds, 60);
+        assert_eq!(cfg.games.cs2.merge_seconds, 30);
+        assert_eq!(cfg.games.gsi.port, 38475);
+        assert_eq!(cfg.games.gsi.token, None);
+    }
+
+    #[test]
+    fn games_partial_toml() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.toml");
+        std::fs::write(&path, "[games.cs2]\nkill = \"Off\"\npre_seconds = 20\n").unwrap();
+        let cfg = Config::load_or_create_at(&path).unwrap();
+        assert_eq!(cfg.games.cs2.kill, EventAction::Off);
+        assert_eq!(cfg.games.cs2.pre_seconds, 20);
+        assert_eq!(cfg.games.cs2.post_seconds, 5);
+        assert!(cfg.games.cs2.enabled);
+    }
 
     #[test]
     fn defaults_created_and_reloaded() {
