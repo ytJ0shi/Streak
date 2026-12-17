@@ -42,7 +42,8 @@ Save: remux buffered packets → MP4 (1 video + 6 audio tracks + markers), no re
 - **HEVC default** for clips. AV1 on RDNA3 (VCN 4.0) pads 1080p to 1082 lines (confirmed on RX 7800 XT). The Discord export preset uses H.264.
 - **AAC-LC** audio in MP4 (best compatibility with Discord, Windows, Resolve).
 - **UI: Tauri 2.** It may use resources only while open. It gives full CSS glass (`backdrop-filter`) and reuses HTML/CSS from design mockups. The editor previews per-track audio via WebAudio from tracks remuxed per clip. Spike D verifies HEVC playback in WebView2.
-- **Design system**: `design/ui-kit/` (tokens.css, components.css, icon sprite, app/tray icons; from Claude Design, V2). M5/M6 build on it directly.
+- **Design system**: `design/ui-kit/` (tokens.css, components.css, icon sprite, app/tray icons; from Claude Design, V2) and `design/screens.html` (screen mockups, self-contained bundle). M5/M6 build on them directly.
+- **Window look**: the default window effect is *None* (own background, no Mica), with Mica/Acrylic selectable. The glass panels use a light `backdrop-filter` blur plus a "liquid glass" refraction (SVG `feDisplacementMap` via `backdrop-filter: url(#…)`, which works in Chromium/WebView2). M5 must check the GPU cost.
 - **Own toast window** with `WDA_EXCLUDEFROMCAPTURE`, because WinRT toasts would appear in monitor captures.
 
 ## M0 results (2026-12-17, RX 7800 XT, Ryzen 7 3700X)
@@ -64,8 +65,8 @@ Known issues carried into M1:
 ## Milestones
 | | Scope |
 |---|---|
-| M0 | Spikes: capture→AMF, per-app audio + Rest, CS2 GSI coexistence, Tauri HEVC/multitrack; anti-cheat docs |
-| M1 | Video replay buffer (RAM), hotkey → MP4, config |
+| M0 ✅ | Spikes: capture→AMF, per-app audio + Rest, CS2 GSI coexistence, Tauri HEVC/multitrack; anti-cheat docs |
+| M1 ✅ | Video replay buffer (RAM), hotkey → MP4, config. Console app `streak.exe`: ~0.4 % CPU, ~115 MB with a 20 s buffer at 1080p60 |
 | M2 | Six audio tracks + master, mic centred, A/V sync |
 | M3 | Tray, toast, sound, autostart, game detection, RAM/SSD rules, cleanup |
 | M4 | CS2 events (kill, headshot, multikill/ace, death), streak merging, markers |
