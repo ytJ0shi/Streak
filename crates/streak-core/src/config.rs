@@ -80,6 +80,77 @@ impl QualityPreset {
     }
 }
 
+/// Allowed AAC bitrate range per audio track in kbit/s.
+pub const AUDIO_BITRATE_RANGE_KBPS: std::ops::RangeInclusive<u32> = 64..=320;
+
+/// Returns true if `exe` (file name such as `cs2.exe`) is in `list`, ignoring case and any
+/// leading directory part.
+pub fn exe_matches(list: &[String], exe: &str) -> bool {
+    let name = exe.rsplit(['\\', '/']).next().unwrap_or(exe);
+    list.iter().any(|e| {
+        let e = e.trim();
+        let e = e.rsplit(['\\', '/']).next().unwrap_or(e);
+        !e.is_empty() && e.eq_ignore_ascii_case(name)
+    })
+}
+
+/// Audio capture settings: which executables feed which track.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AudioConfig {
+    /// Executables mapped to the Game track.
+    pub game_apps: Vec<String>,
+    /// Executables mapped to the Discord track.
+    pub discord_apps: Vec<String>,
+    /// Executables mapped to the Music track.
+    pub music_apps: Vec<String>,
+    pub mic_enabled: bool,
+    /// Friendly name of the capture device; `None` = default capture device.
+    pub mic_device: Option<String>,
+    /// AAC bitrate per track in kbit/s (64..=320).
+    pub bitrate_kbps: u32,
+}
+
+impl Default for AudioConfig {
+    fn default() -> Self {
+        let v = |a: &[&str]| a.iter().map(|s| (*s).to_string()).collect();
+        Self {
+            game_apps: v(&["cs2.exe", "FortniteClient-Win64-Shipping.exe"]),
+            discord_apps: v(&["Discord.exe", "DiscordPTB.exe", "DiscordCanary.exe"]),
+            music_apps: v(&["Spotify.exe", "AppleMusic.exe"]),
+            mic_enabled: true,
+            mic_device: None,
+            bitrate_kbps: 160,
+        }
+    }
+}
+
+impl AudioConfig {
+    /// Case-insensitive match against the Game list.
+    pub fn is_game(&self, exe: &str) -> bool {
+        exe_matches(&self.game_apps, exe)
+    }
+    pub fn is_discord(&self, exe: &str) -> bool {
+        exe_matches(&self.discord_apps, exe)
+    }
+    pub fn is_music(&self, exe: &str) -> bool {
+        exe_matches(&self.music_apps, exe)
+    }
+
+    /// Clamps the bitrate and trims the device name (empty = default device).
+    pub fn validate(&mut self) {
+        self.bitrate_kbps = self.bitrate_kbps.clamp(
+            *AUDIO_BITRATE_RANGE_KBPS.start(),
+            *AUDIO_BITRATE_RANGE_KBPS.end(),
+        );
+        self.mic_device = self
+            .mic_device
+            .take()
+            .map(|d| d.trim().to_string())
+            .filter(|d| !d.is_empty());
+    }
+}
+
 const MIN_BITRATE_KBPS: u32 = 500;
 const MAX_BITRATE_KBPS: u32 = 200_000;
 const DEFAULT_HOTKEY: &str = "Alt+F9";
@@ -106,6 +177,7 @@ pub struct Config {
     pub ram_limit_mb: u32,
     /// Minimum free system RAM required to keep buffering in RAM (reserved).
     pub min_free_ram_mb: u32,
+    pub audio: AudioConfig,
 }
 
 impl Default for Config {
@@ -123,6 +195,7 @@ impl Default for Config {
             clips_dir: None,
             ram_limit_mb: 1536,
             min_free_ram_mb: 3072,
+            audio: AudioConfig::default(),
         }
     }
 }
@@ -191,6 +264,7 @@ impl Config {
         }
         self.ram_limit_mb = self.ram_limit_mb.clamp(64, 65_536);
         self.min_free_ram_mb = self.min_free_ram_mb.min(65_536);
+        self.audio.validate();
     }
 
     /// Clip folder, defaulting to `<exe dir>\Clips`.
@@ -312,5 +386,51 @@ mod tests {
         };
         assert_eq!(c.resolved_clips_dir(), PathBuf::from("X:\\c"));
         assert!(Config::default().resolved_clips_dir().ends_with("Clips"));
+    }
+
+    #[test]
+    fn exe_matching_ignores_case_and_path() {
+        let a = AudioConfig::default();
+        assert!(a.is_game("CS2.EXE"));
+        assert!(a.is_game("C:\\Games\\cs2.exe"));
+        assert!(a.is_game("fortniteclient-win64-shipping.exe"));
+        assert!(a.is_discord("discordptb.exe"));
+        assert!(a.is_music("SPOTIFY.exe"));
+        assert!(!a.is_game("cs2"));
+        assert!(!a.is_music(""));
+        assert!(!exe_matches(&["".to_string()], ""));
+    }
+
+    #[test]
+    fn audio_defaults_and_partial_toml() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.toml");
+        std::fs::write(
+            &path,
+            "[audio]\ngame_apps = [\"foo.exe\"]\nbitrate_kbps = 9999\nmic_device = \"  \"\n",
+        )
+        .unwrap();
+        let cfg = Config::load_or_create_at(&path).unwrap();
+        assert_eq!(cfg.audio.game_apps, vec!["foo.exe"]);
+        assert_eq!(cfg.audio.bitrate_kbps, 320);
+        assert_eq!(cfg.audio.mic_device, None);
+        assert!(cfg.audio.mic_enabled);
+        assert_eq!(cfg.audio.music_apps, AudioConfig::default().music_apps);
+        let mut a = AudioConfig {
+            bitrate_kbps: 1,
+            ..AudioConfig::default()
+        };
+        a.validate();
+        assert_eq!(a.bitrate_kbps, 64);
+    }
+
+    #[test]
+    fn audio_roundtrip() {
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("c.toml");
+        let mut cfg = Config::default();
+        cfg.audio.mic_device = Some("Microphone (SSL 2 MKII)".into());
+        cfg.save_to(&path).unwrap();
+        assert_eq!(Config::load_or_create_at(&path).unwrap(), cfg);
     }
 }

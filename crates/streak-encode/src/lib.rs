@@ -6,9 +6,11 @@
 //!            -> CaptureSession::start_with(gpu, cap_cfg, Box::new(enc.surface_pool()), sink = enc.handle().submit)
 //! ```
 
+mod audio;
 mod config;
 mod encoder;
 pub mod mux;
 
+pub use audio::{AudioEncoder, AudioHandle};
 pub use config::{EncoderConfig, Preset, RateControl, Usage, VideoCodec};
 pub use encoder::{EncoderHandle, EncoderPool, EncoderStats, PacketSink, VideoEncoder};

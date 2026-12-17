@@ -812,6 +812,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "streak-audio"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "streak-core",
+ "tracing",
+ "tracing-subscriber",
+ "wasapi",
+ "windows",
+ "windows-core",
+]
+
+[[package]]
 name = "streak-capture"
 version = "0.1.0"
 dependencies = [
