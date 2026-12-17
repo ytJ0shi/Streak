@@ -42,6 +42,8 @@ Save: remux buffered packets → MP4 (1 video + 6 audio tracks + markers), no re
 - **HEVC default** for clips. AV1 on RDNA3 (VCN 4.0) pads 1080p to 1082 lines (confirmed on RX 7800 XT). The Discord export preset uses H.264.
 - **AAC-LC** audio in MP4 (best compatibility with Discord, Windows, Resolve).
 - **UI: Tauri 2.** It may use resources only while open. It gives full CSS glass (`backdrop-filter`) and reuses HTML/CSS from design mockups. The editor previews per-track audio via WebAudio from tracks remuxed per clip. Spike D verifies HEVC playback in WebView2.
+- **Design system**: `design/ui-kit/` (tokens.css, components.css, icon sprite, app/tray icons; from Claude Design, V2) and `design/screens.html` (screen mockups, self-contained bundle). M5/M6 build on them directly.
+- **Window look**: the default window effect is *None* (own background, no Mica), with Mica/Acrylic selectable. The glass panels use a light `backdrop-filter` blur plus a "liquid glass" refraction (SVG `feDisplacementMap` via `backdrop-filter: url(#…)`, which works in Chromium/WebView2). M5 must check the GPU cost.
 - **Own toast window** with `WDA_EXCLUDEFROMCAPTURE`, because WinRT toasts would appear in monitor captures.
 
 ## M0 results (2026-12-17, RX 7800 XT, Ryzen 7 3700X)
@@ -50,11 +52,12 @@ Details are in each `spikes/*/README.md`.
 |---|---|
 | A capture→encode | WGC (`windows` crate directly, since `windows-capture` can't take an external device) → VideoProcessor NV12 → `hevc_amf` via D3D11VA, one device, zero-copy. 1080p60 at 20 Mbit/s: 3–7 % of one core (≈0.2–0.4 % of the CPU), 69 MB, 0 dropped frames. Same cost as the ffmpeg CLI `gfxcapture` baseline. 144 fps and AV1 (1082 lines) work. |
 | B audio | `wasapi` 0.28 process loopback. Mapped tracks, a dynamic Rest (one INCLUDE capture per uncovered session), mic mono L=R and Master all pass the tone separation tests. 3 captures ≈4 % of one core, about 16 captures ≈11 %, 65 MB. Loopback streams don't drift against each other; the mic jitters by a few ms. |
-| C CS2 GSI | Listener + event derivation (kill, headshot, multikill, ace, death; local player only), 8 unit tests. Existing cfgs `axon` (:3000) and `medal` (:12761) are untouched; Streak defaults to :38475. Still needs an in-game test. |
+| C CS2 GSI | Listener + event derivation (kill, headshot, multikill, ace, death; local player only), 8 unit tests. Existing cfgs `axon` (:3000) and `medal` (:12761) are untouched; Streak defaults to :38475. In-game test passed: events arrive, lighting unaffected. |
+| In-game capture | 60 s capture during CS2: no noticeable FPS loss (~130 fps). |
 | D Tauri UI | HEVC and H.264 play hardware-decoded in WebView2, 0 dropped frames. 6 tracks via WebAudio with a constant 20–40 ms offset (fixable). Opening a clip takes ~0.5 s. RAM ~100 MB idle with the window open, ~270 MB while playing. |
 
 Known issues carried into M1:
-- bindgen with libclang 23 emits opaque FFmpeg structs. Workaround: `FFMPEG_BINDING_PATH` → `spikes/capture-encode/ffi/binding.rs` (rusty_ffmpeg's prebuilt 8.0 binding, patched for Windows errno). Replace it with an older LLVM or regenerated bindings.
+- bindgen 0.71 with libclang 23 emitted opaque FFmpeg structs. Fixed in M1: `vendor/rusty_ffmpeg` (bindgen 0.73, wired via `[patch.crates-io]`); no prebuilt binding needed. libclang 23 still cannot resolve MSVC CRT `size_t`, so those CRT functions are blocklisted in `vendor/rusty_ffmpeg/build.rs`.
 - NV12 array textures fail when `initial_pool_size > 1`. A dynamic pool (`0`) works, still zero-copy.
 - INCLUDE captures whole process trees, so a parent such as `steam.exe` of `cs2.exe` is left out of Rest.
 - Not measured yet: GPU/FPS impact in a running game, long-run leaks, default-device and monitor-mode changes.
@@ -62,8 +65,8 @@ Known issues carried into M1:
 ## Milestones
 | | Scope |
 |---|---|
-| M0 | Spikes: capture→AMF, per-app audio + Rest, CS2 GSI coexistence, Tauri HEVC/multitrack; anti-cheat docs |
-| M1 | Video replay buffer (RAM), hotkey → MP4, config |
+| M0 ✅ | Spikes: capture→AMF, per-app audio + Rest, CS2 GSI coexistence, Tauri HEVC/multitrack; anti-cheat docs |
+| M1 ✅ | Video replay buffer (RAM), hotkey → MP4, config. Console app `streak.exe`: ~0.4 % CPU, ~115 MB with a 20 s buffer at 1080p60 |
 | M2 | Six audio tracks + master, mic centred, A/V sync |
 | M3 | Tray, toast, sound, autostart, game detection, RAM/SSD rules, cleanup |
 | M4 | CS2 events (kill, headshot, multikill/ace, death), streak merging, markers |

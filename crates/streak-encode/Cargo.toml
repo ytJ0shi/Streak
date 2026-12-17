@@ -1,0 +1,18 @@
+[package]
+name = "streak-encode"
+edition.workspace = true
+version.workspace = true
+publish.workspace = true
+description = "AMF video encoding (FFmpeg D3D11VA, zero-copy) and MP4 muxing"
+
+[dependencies]
+anyhow.workspace = true
+bytes.workspace = true
+tracing.workspace = true
+streak-core = { path = "../streak-core" }
+streak-capture = { path = "../streak-capture" }
+rsmpeg = { version = "0.18", default-features = false, features = ["ffmpeg8", "link_system_ffmpeg"] }
+windows = { version = "0.62", features = ["Win32_Foundation", "Win32_Graphics_Direct3D11", "Win32_Graphics_Dxgi_Common"] }
+
+[dev-dependencies]
+tracing-subscriber = "0.3"

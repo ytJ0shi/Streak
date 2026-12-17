@@ -3,7 +3,7 @@
 - Architecture and milestones: `docs/ARCHITECTURE.md`. Keep it in sync with major decisions.
 - Target: Windows 11 x64, Rust stable (MSVC). Dev GPU: AMD RX 7800 XT (AMF).
 - FFmpeg 8.1 LGPL shared build lives in `third_party/ffmpeg-n8.1-latest-win64-lgpl-shared-8.1/` (gitignored; BtbN release asset `ffmpeg-n8.1-latest-win64-lgpl-shared-8.1.zip`). Build env vars are set in `.cargo/config.toml`. The DLLs must sit next to the exe or be on PATH at runtime.
-- libclang (bindgen) comes from LLVM at `C:\Program Files\LLVM\bin`. libclang 23 generates broken FFmpeg bindings, so `FFMPEG_BINDING_PATH` points at a prebuilt binding (see ARCHITECTURE.md, "M0 results"). After editing it, run `cargo clean -p rusty_ffmpeg -p rsmpeg`.
+- libclang (bindgen) comes from LLVM at `C:\Program Files\LLVM\bin`. bindgen 0.71 emits opaque structs with libclang 23, so `[patch.crates-io]` in the root `Cargo.toml` uses `vendor/rusty_ffmpeg` (rusty_ffmpeg 0.16.7 with bindgen bumped to 0.73); bindings are generated from the real 8.1 headers. After changing FFmpeg headers run `cargo clean -p rusty_ffmpeg -p rsmpeg`.
 - To run binaries that use FFmpeg, put `third_party\...\bin` on PATH (see `spikes/capture-encode/run.ps1`).
 
 ## Hard rules

@@ -1,0 +1,65 @@
+//! The one D3D11 device shared by capture, conversion and encoder.
+use crate::monitors::MonitorInfo;
+use anyhow::{Context, Result, anyhow};
+use windows::Win32::Foundation::HMODULE;
+use windows::Win32::Graphics::Direct3D::*;
+use windows::Win32::Graphics::Direct3D11::*;
+use windows::Win32::Graphics::Dxgi::*;
+use windows::core::Interface;
+
+/// D3D11 device + immediate context, created with BGRA and VIDEO support on the adapter that drives
+/// a given monitor. Multithread protection is enabled because capture, conversion and the encoder's
+/// D3D11VA layer use it from different threads.
+pub struct GpuContext {
+    pub device: ID3D11Device,
+    pub context: ID3D11DeviceContext,
+    pub adapter_name: String,
+}
+
+impl GpuContext {
+    /// Create the device on the adapter of `monitor`.
+    pub fn for_monitor(monitor: &MonitorInfo) -> Result<Self> {
+        // SAFETY: standard D3D11 device creation; out-parameters are valid for the duration of the calls.
+        unsafe {
+            let factory: IDXGIFactory1 = CreateDXGIFactory1().context("CreateDXGIFactory1")?;
+            let adapter = factory
+                .EnumAdapters1(monitor.adapter_index)
+                .with_context(|| format!("adapter {} not found", monitor.adapter_index))?;
+            let desc = adapter.GetDesc1()?;
+            let end = desc
+                .Description
+                .iter()
+                .position(|&c| c == 0)
+                .unwrap_or(desc.Description.len());
+            let adapter_name = String::from_utf16_lossy(&desc.Description[..end]);
+            let mut device = None;
+            let mut context = None;
+            D3D11CreateDevice(
+                &adapter,
+                D3D_DRIVER_TYPE_UNKNOWN,
+                HMODULE::default(),
+                D3D11_CREATE_DEVICE_BGRA_SUPPORT | D3D11_CREATE_DEVICE_VIDEO_SUPPORT,
+                Some(&[D3D_FEATURE_LEVEL_11_1, D3D_FEATURE_LEVEL_11_0]),
+                D3D11_SDK_VERSION,
+                Some(&mut device),
+                None,
+                Some(&mut context),
+            )
+            .context("D3D11CreateDevice")?;
+            let device = device.ok_or_else(|| anyhow!("D3D11CreateDevice returned no device"))?;
+            let context =
+                context.ok_or_else(|| anyhow!("D3D11CreateDevice returned no context"))?;
+            let mt: ID3D11Multithread = device.cast()?;
+            let _ = mt.SetMultithreadProtected(true);
+            tracing::info!(
+                "D3D11 device on {adapter_name} for monitor {}",
+                monitor.name
+            );
+            Ok(Self {
+                device,
+                context,
+                adapter_name,
+            })
+        }
+    }
+}

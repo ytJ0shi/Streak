@@ -7,7 +7,7 @@
 
 ## Event source: Game State Integration (official)
 - Valve-documented feature. Widely used by lighting/RGB tools, stream overlays and coaching tools.
-- Config: `game/csgo/cfg/gamestate_integration_<name>.cfg`. Each file defines one endpoint. Multiple files coexist, so Streak's `gamestate_integration_streak.cfg` runs alongside the user's lighting software. *To verify in Spike C with the real setup.*
+- Config: `game/csgo/cfg/gamestate_integration_<name>.cfg`. Each file defines one endpoint. Multiple files coexist, so Streak's `gamestate_integration_streak.cfg` runs alongside the user's lighting software. Verified in game on 2026-12-17: the lighting kept reacting while Streak received kill, headshot, multikill, ace and death events. CS2 must be restarted after a cfg is installed.
 - Fields used (names from community crates, *to confirm against real payloads*): `player_state.round_kills`, `player_state.round_killhs`, `player_state.health`, `player_match_stats.kills/deaths`, `provider.steamid` vs `player.steamid` (to ignore spectating).
 - Streak only receives HTTP POSTs from the game; it never reads game files beyond writing its own cfg.
 
