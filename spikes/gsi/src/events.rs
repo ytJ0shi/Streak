@@ -42,7 +42,8 @@ impl Tracker {
     /// for derivation; tracked state is authoritative).
     pub fn feed(&mut self, p: &Value) -> Vec<Event> {
         let mut out = Vec::new();
-        let (Some(me), Some(who)) = (s(p, &["provider", "steamid"]), s(p, &["player", "steamid"])) else {
+        let (Some(me), Some(who)) = (s(p, &["provider", "steamid"]), s(p, &["player", "steamid"]))
+        else {
             return out;
         };
         if me != who {
@@ -137,7 +138,10 @@ mod tests {
     fn kill_and_headshot() {
         let mut t = Tracker::default();
         t.feed(&pl("111", 100, 0, 0, 0));
-        assert_eq!(t.feed(&pl("111", 100, 1, 1, 0)), vec![Event::Kill, Event::Headshot]);
+        assert_eq!(
+            t.feed(&pl("111", 100, 1, 1, 0)),
+            vec![Event::Kill, Event::Headshot]
+        );
         assert_eq!(t.feed(&pl("111", 100, 2, 1, 0)), vec![Event::Kill]);
     }
 
@@ -145,12 +149,23 @@ mod tests {
     fn double_kill_in_one_payload_and_multikill_ace() {
         let mut t = Tracker::default();
         t.feed(&pl("111", 100, 0, 0, 0));
-        assert_eq!(t.feed(&pl("111", 100, 2, 0, 0)), vec![Event::Kill, Event::Kill]);
+        assert_eq!(
+            t.feed(&pl("111", 100, 2, 0, 0)),
+            vec![Event::Kill, Event::Kill]
+        );
         assert_eq!(
             t.feed(&pl("111", 100, 4, 0, 0)),
-            vec![Event::Kill, Event::Kill, Event::Multikill(3), Event::Multikill(4)]
+            vec![
+                Event::Kill,
+                Event::Kill,
+                Event::Multikill(3),
+                Event::Multikill(4)
+            ]
         );
-        assert_eq!(t.feed(&pl("111", 100, 5, 0, 0)), vec![Event::Kill, Event::Ace]);
+        assert_eq!(
+            t.feed(&pl("111", 100, 5, 0, 0)),
+            vec![Event::Kill, Event::Ace]
+        );
     }
 
     #[test]

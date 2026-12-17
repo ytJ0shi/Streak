@@ -117,7 +117,8 @@ impl Default for AudioConfig {
         Self {
             game_apps: v(&["cs2.exe", "FortniteClient-Win64-Shipping.exe"]),
             discord_apps: v(&["Discord.exe", "DiscordPTB.exe", "DiscordCanary.exe"]),
-            music_apps: v(&["Spotify.exe", "AppleMusic.exe"]),
+            // Apple Music for Windows plays audio from its AMPLibraryAgent.exe helper, not AppleMusic.exe.
+            music_apps: v(&["Spotify.exe", "AppleMusic.exe", "AMPLibraryAgent.exe"]),
             mic_enabled: true,
             mic_device: None,
             bitrate_kbps: 160,
@@ -178,6 +179,51 @@ pub struct Config {
     /// Minimum free system RAM required to keep buffering in RAM (reserved).
     pub min_free_ram_mb: u32,
     pub audio: AudioConfig,
+    pub general: GeneralConfig,
+    pub storage: StorageConfig,
+}
+
+/// App behaviour settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct GeneralConfig {
+    /// Start Streak with Windows (HKCU Run key).
+    pub autostart: bool,
+    /// Play a short sound when a clip is saved.
+    pub save_sound: bool,
+    /// Show a toast when a clip is saved.
+    pub toast: bool,
+}
+
+impl Default for GeneralConfig {
+    fn default() -> Self {
+        Self {
+            autostart: true,
+            save_sound: true,
+            toast: true,
+        }
+    }
+}
+
+/// Disk usage settings.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct StorageConfig {
+    /// Folder for the SSD spill buffer; `None` means `<clips dir>\.buffer`.
+    pub buffer_dir: Option<PathBuf>,
+    /// Delete the oldest non-favourite clips when the clip folder exceeds `cleanup_max_gb`.
+    pub cleanup_enabled: bool,
+    pub cleanup_max_gb: u32,
+}
+
+impl Default for StorageConfig {
+    fn default() -> Self {
+        Self {
+            buffer_dir: None,
+            cleanup_enabled: false,
+            cleanup_max_gb: 50,
+        }
+    }
 }
 
 impl Default for Config {
@@ -196,6 +242,8 @@ impl Default for Config {
             ram_limit_mb: 1536,
             min_free_ram_mb: 3072,
             audio: AudioConfig::default(),
+            general: GeneralConfig::default(),
+            storage: StorageConfig::default(),
         }
     }
 }
@@ -265,6 +313,7 @@ impl Config {
         self.ram_limit_mb = self.ram_limit_mb.clamp(64, 65_536);
         self.min_free_ram_mb = self.min_free_ram_mb.min(65_536);
         self.audio.validate();
+        self.storage.cleanup_max_gb = self.storage.cleanup_max_gb.clamp(1, 10_000);
     }
 
     /// Clip folder, defaulting to `<exe dir>\Clips`.

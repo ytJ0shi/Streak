@@ -7,7 +7,9 @@ use rsmpeg::error::RsmpegError;
 use rsmpeg::ffi;
 use std::ffi::{CString, c_void};
 use std::sync::mpsc::Receiver;
-use windows::Win32::Graphics::Direct3D11::{D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, ID3D11Device};
+use windows::Win32::Graphics::Direct3D11::{
+    D3D11_BIND_RENDER_TARGET, D3D11_BIND_SHADER_RESOURCE, ID3D11Device,
+};
 use windows::core::Interface;
 
 /// Mirrors AVD3D11VADeviceContext (libavutil/hwcontext_d3d11va.h, FFmpeg 8.1); rusty_ffmpeg doesn't bind it.
@@ -82,7 +84,8 @@ impl Encoder {
                 d.height = c.height;
                 d.initial_pool_size = 0; // 0 = dynamic pool of single textures (array NV12 textures fail with E_INVALIDARG here)
                 let fh = d.hwctx as *mut D3d11vaFramesContext;
-                (*fh).bind_flags = (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32;
+                (*fh).bind_flags =
+                    (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32;
             }
             frames.init().context("av_hwframe_ctx_init")?;
 
@@ -130,7 +133,11 @@ impl Encoder {
 }
 
 /// Get an empty NV12 frame from the pool: data[0] = ID3D11Texture2D*, data[1] = array slice.
-pub fn alloc_frame(pool: &mut AVHWFramesContext, w: i32, h: i32) -> Result<(AVFrame, *mut c_void, u32)> {
+pub fn alloc_frame(
+    pool: &mut AVHWFramesContext,
+    w: i32,
+    h: i32,
+) -> Result<(AVFrame, *mut c_void, u32)> {
     let mut f = AVFrame::new();
     unsafe {
         let p = f.as_mut_ptr();
@@ -149,7 +156,11 @@ pub fn run(enc: Encoder, rx: Receiver<SendFrame>) -> std::thread::JoinHandle<Res
     let enc = SendEnc(enc);
     std::thread::spawn(move || {
         let SendEnc(mut enc) = enc;
-        let mut res = EncResult { packets: 0, bytes: 0, keyframes: 0 };
+        let mut res = EncResult {
+            packets: 0,
+            bytes: 0,
+            keyframes: 0,
+        };
         let tb_enc = unsafe { (*enc.ctx.as_mut_ptr()).time_base };
         let tb_out = enc.out.streams()[0].time_base;
         let drain = |enc: &mut Encoder, res: &mut EncResult| -> Result<()> {
@@ -165,7 +176,9 @@ pub fn run(enc: Encoder, rx: Receiver<SendFrame>) -> std::thread::JoinHandle<Res
                         pkt.rescale_ts(tb_enc, tb_out);
                         enc.out.interleaved_write_frame(&mut pkt)?;
                     }
-                    Err(RsmpegError::EncoderDrainError) | Err(RsmpegError::EncoderFlushedError) => return Ok(()),
+                    Err(RsmpegError::EncoderDrainError) | Err(RsmpegError::EncoderFlushedError) => {
+                        return Ok(());
+                    }
                     Err(e) => bail!("receive_packet: {e}"),
                 }
             }
@@ -185,7 +198,9 @@ pub fn run(enc: Encoder, rx: Receiver<SendFrame>) -> std::thread::JoinHandle<Res
             drain(&mut enc, &mut res)?;
             // after flush receive_packet returns EncoderFlushedError -> drain returns Ok; stop when nothing more
             match enc.ctx.receive_packet() {
-                Err(RsmpegError::EncoderFlushedError) | Err(RsmpegError::EncoderDrainError) => break,
+                Err(RsmpegError::EncoderFlushedError) | Err(RsmpegError::EncoderDrainError) => {
+                    break;
+                }
                 Ok(mut pkt) => {
                     res.packets += 1;
                     res.bytes += pkt.size as u64;

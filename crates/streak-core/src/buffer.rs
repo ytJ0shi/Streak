@@ -1,12 +1,26 @@
-//! Thread-safe RAM ring buffer of encoded packets for the replay buffer.
+//! Thread-safe replay buffer of encoded packets with RAM and disk payload storage.
 //!
-//! Eviction works on whole video GOPs so the retained history always starts at a video
-//! keyframe. Audio packets older than the first retained keyframe are dropped with it.
+//! Packet metadata always lives in memory. Payload bytes live in RAM (`Bytes`) or in a
+//! circular spill file (see [`crate::storage`]). Eviction works on whole video GOPs so the
+//! retained history always starts at a video keyframe. Audio packets older than the first
+//! retained keyframe are dropped with it.
+//!
+//! # Storage switching
+//! Create with [`ReplayBuffer::with_storage`] and call [`ReplayBuffer::maintain`] every ~2 s
+//! (any thread). It evaluates the [`StoragePolicy`] and migrates live: new packets go to
+//! disk immediately, existing RAM payloads are written by a background thread and freed as
+//! they land. `push` never performs I/O; `snapshot` reads disk payloads on the caller thread.
+//! [`ReplayBuffer::new`] keeps the old RAM-only behaviour with a hard byte cap.
 
 use crate::packet::{MediaKind, Packet, StreamInfo};
+use crate::storage::{Backend, Ring, StoragePolicy, StorageSetup, prepare_buffer_dir};
+use bytes::Bytes;
 use std::collections::VecDeque;
-use std::sync::{Mutex, MutexGuard};
-use std::time::Duration;
+use std::fs::File;
+use std::os::windows::fs::FileExt;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Arc, Condvar, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// A cut of the buffer ready for muxing.
 #[derive(Debug, Clone)]
@@ -20,8 +34,14 @@ pub struct ClipData {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
 pub struct BufferStats {
     pub duration: Duration,
+    /// Total payload bytes (RAM + disk).
     pub bytes: usize,
     pub packets: usize,
+    /// Payload bytes currently held in RAM (includes payloads still waiting to be written).
+    pub ram_bytes: usize,
+    /// Payload bytes resident only in the disk ring.
+    pub disk_bytes: usize,
+    pub backend: Backend,
 }
 
 #[derive(Debug, Clone, Copy)]
@@ -32,18 +52,52 @@ struct KeyEntry {
 }
 
 #[derive(Debug)]
+enum Payload {
+    /// In RAM, not scheduled for disk.
+    Ram(Bytes),
+    /// In RAM, waiting for (or in the middle of) the background write.
+    Queued(Bytes),
+    /// Only in the ring file at this offset.
+    Disk(u64),
+}
+
+#[derive(Debug)]
+struct Entry {
+    stream: u32,
+    pts: i64,
+    dts: i64,
+    duration: i64,
+    ts_us: i64,
+    keyframe: bool,
+    len: usize,
+    payload: Payload,
+}
+
+/// Upper bound on buffered bytes while spilling to disk (safety net only).
+const DISK_MAX_BYTES: usize = 16 << 30;
+
+#[derive(Debug)]
 struct Inner {
     max_duration_us: i64,
     max_bytes: usize,
     streams: Vec<StreamInfo>,
     /// Stream indices carrying video.
     video_streams: Vec<u32>,
-    packets: VecDeque<Packet>,
-    /// Sequence number of `packets[0]`.
+    entries: VecDeque<Entry>,
+    /// Sequence number of `entries[0]`. Never reset, so sequence numbers are unique.
     base_seq: u64,
     keyframes: VecDeque<KeyEntry>,
     bytes: usize,
+    ram_bytes: usize,
+    disk_bytes: usize,
     newest_ts_us: i64,
+    mode: Backend,
+    ring: Option<Ring>,
+    /// Next sequence number the writer thread inspects.
+    write_seq: u64,
+    /// Snapshots currently reading the ring; freed ring space is not reused meanwhile.
+    pins: usize,
+    stop: bool,
 }
 
 impl Inner {
@@ -56,9 +110,25 @@ impl Inner {
     }
 
     fn pop_front(&mut self) {
-        if let Some(p) = self.packets.pop_front() {
-            self.bytes -= p.data.len();
+        if let Some(e) = self.entries.pop_front() {
+            let seq = self.base_seq;
+            self.bytes -= e.len;
+            match e.payload {
+                Payload::Disk(_) => self.disk_bytes -= e.len,
+                _ => self.ram_bytes -= e.len,
+            }
+            if let Some(r) = &mut self.ring {
+                r.mark_evicted(seq);
+            }
             self.base_seq += 1;
+        }
+    }
+
+    fn drain_ring(&mut self) {
+        if self.pins == 0
+            && let Some(r) = &mut self.ring
+        {
+            r.drain();
         }
     }
 
@@ -79,7 +149,7 @@ impl Inner {
         let Some(kf) = self.keyframes.front().copied() else {
             return;
         };
-        while self.base_seq < kf.seq && self.packets.front().is_some_and(|p| p.ts_us < kf.ts_us) {
+        while self.base_seq < kf.seq && self.entries.front().is_some_and(|p| p.ts_us < kf.ts_us) {
             self.pop_front();
         }
     }
@@ -89,7 +159,7 @@ impl Inner {
             // Drop packets that were pushed before the first keyframe ever arrived.
             if let Some(kf) = self.keyframes.front().copied() {
                 while self.base_seq < kf.seq
-                    && self.packets.front().is_some_and(|p| p.ts_us < kf.ts_us)
+                    && self.entries.front().is_some_and(|p| p.ts_us < kf.ts_us)
                 {
                     self.pop_front();
                 }
@@ -106,43 +176,297 @@ impl Inner {
             self.trim_before_first_keyframe();
         } else {
             let cutoff = self.newest_ts_us - self.max_duration_us;
-            while self.packets.front().is_some_and(|p| p.ts_us < cutoff) {
+            while self.entries.front().is_some_and(|p| p.ts_us < cutoff) {
                 self.pop_front();
             }
-            while self.bytes > self.max_bytes && self.packets.len() > 1 {
+            while self.bytes > self.max_bytes && self.entries.len() > 1 {
                 self.pop_front();
             }
+        }
+        self.drain_ring();
+    }
+
+    /// Estimated RAM the whole buffer would occupy.
+    fn projected_bytes(&self) -> u64 {
+        let bps: i64 = self.streams.iter().map(|s| s.bit_rate.max(0)).sum();
+        let secs = (self.max_duration_us / 1_000_000).max(0) as u64;
+        (self.bytes as u64).max(bps as u64 / 8 * secs)
+    }
+
+    fn switch_to_disk(&mut self) {
+        if self.ring.is_none() {
+            return;
+        }
+        self.mode = Backend::Disk;
+        self.max_bytes = DISK_MAX_BYTES;
+        for e in &mut self.entries {
+            if let Payload::Ram(b) = &mut e.payload
+                && e.len > 0
+            {
+                e.payload = Payload::Queued(std::mem::take(b));
+            }
+        }
+        self.write_seq = self.base_seq;
+    }
+
+    fn switch_to_ram(&mut self, ram_max: usize) {
+        self.mode = Backend::Ram;
+        self.max_bytes = ram_max;
+        // Anything not yet written simply stays in RAM.
+        for e in &mut self.entries {
+            if let Payload::Queued(b) = &mut e.payload {
+                e.payload = Payload::Ram(std::mem::take(b));
+            }
+        }
+    }
+
+    /// Picks the next payload for the writer: allocates its ring slot.
+    fn next_job(&mut self) -> Option<Job> {
+        self.drain_ring();
+        let ring = self.ring.as_mut()?;
+        if self.write_seq < self.base_seq {
+            self.write_seq = self.base_seq;
+        }
+        loop {
+            let idx = (self.write_seq - self.base_seq) as usize;
+            let e = self.entries.get(idx)?;
+            if let Payload::Queued(b) = &e.payload {
+                let seq = self.write_seq;
+                let off = ring.alloc(seq, e.len as u64)?;
+                let bytes = b.clone();
+                self.write_seq += 1;
+                return Some(Job {
+                    seq,
+                    off,
+                    bytes,
+                    file: ring.file(),
+                });
+            }
+            self.write_seq += 1;
+        }
+    }
+
+    fn finish_job(&mut self, job: &Job, ok: bool) {
+        if let Some(r) = &mut self.ring {
+            r.mark_written(job.seq);
+            if !ok {
+                r.mark_evicted(job.seq);
+            }
+        }
+        if job.seq >= self.base_seq {
+            let idx = (job.seq - self.base_seq) as usize;
+            if let Some(e) = self.entries.get_mut(idx)
+                && let Payload::Queued(b) = &mut e.payload
+            {
+                if ok {
+                    self.ram_bytes -= e.len;
+                    self.disk_bytes += e.len;
+                    e.payload = Payload::Disk(job.off);
+                } else {
+                    e.payload = Payload::Ram(std::mem::take(b));
+                }
+            }
+        }
+        self.drain_ring();
+    }
+}
+
+struct Job {
+    seq: u64,
+    off: u64,
+    bytes: Bytes,
+    file: Arc<File>,
+}
+
+struct StorageCtx {
+    setup: StorageSetup,
+    policy: Mutex<StoragePolicy>,
+    /// Ring size floor.
+    min_ring_bytes: AtomicU64,
+}
+
+struct Shared {
+    inner: Mutex<Inner>,
+    cv: Condvar,
+    storage: Option<StorageCtx>,
+    writer: Mutex<Option<std::thread::JoinHandle<()>>>,
+}
+
+impl Shared {
+    fn lock(&self) -> MutexGuard<'_, Inner> {
+        // A panic while holding the lock cannot leave Inner inconsistent in a harmful way.
+        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn ram_max(&self) -> usize {
+        self.storage.as_ref().map_or(usize::MAX, |s| {
+            usize::try_from(s.setup.ram_limit_bytes / 4 * 5).unwrap_or(usize::MAX)
+        })
+    }
+}
+
+fn writer_loop(sh: &Shared) {
+    let mut g = sh.lock();
+    loop {
+        if g.stop {
+            return;
+        }
+        if let Some(job) = g.next_job() {
+            drop(g);
+            let ok = write_all_at(&job.file, &job.bytes, job.off);
+            if let Err(e) = &ok {
+                tracing::warn!("buffer spill write failed, keeping packet in RAM: {e}");
+            }
+            g = sh.lock();
+            g.finish_job(&job, ok.is_ok());
+        } else {
+            g = sh
+                .cv
+                .wait_timeout(g, Duration::from_millis(100))
+                .unwrap_or_else(|e| e.into_inner())
+                .0;
         }
     }
 }
 
+fn write_all_at(file: &File, mut buf: &[u8], mut off: u64) -> std::io::Result<()> {
+    while !buf.is_empty() {
+        let n = file.seek_write(buf, off)?;
+        if n == 0 {
+            return Err(std::io::ErrorKind::WriteZero.into());
+        }
+        buf = &buf[n..];
+        off += n as u64;
+    }
+    Ok(())
+}
+
+fn read_exact_at(file: &File, mut buf: &mut [u8], mut off: u64) -> std::io::Result<()> {
+    while !buf.is_empty() {
+        let n = file.seek_read(buf, off)?;
+        if n == 0 {
+            return Err(std::io::ErrorKind::UnexpectedEof.into());
+        }
+        let rest = buf;
+        buf = &mut rest[n..];
+        off += n as u64;
+    }
+    Ok(())
+}
+
+/// Fills in disk-resident payloads, coalescing adjacent regions into single reads.
+fn read_disk_payloads(
+    file: &File,
+    packets: &mut [Packet],
+    reads: &[(usize, u64, usize)],
+) -> std::io::Result<()> {
+    const MAX_RUN: usize = 8 << 20;
+    let mut i = 0;
+    while i < reads.len() {
+        let start = reads[i].1;
+        let mut end = start + reads[i].2 as u64;
+        let mut j = i + 1;
+        while j < reads.len() && reads[j].1 == end && (end - start) as usize + reads[j].2 <= MAX_RUN
+        {
+            end += reads[j].2 as u64;
+            j += 1;
+        }
+        let mut buf = vec![0u8; (end - start) as usize];
+        read_exact_at(file, &mut buf, start)?;
+        let all = Bytes::from(buf);
+        for &(pi, off, len) in &reads[i..j] {
+            let rel = (off - start) as usize;
+            packets[pi].data = all.slice(rel..rel + len);
+        }
+        i = j;
+    }
+    Ok(())
+}
+
 /// Shared replay buffer. Wrap in `Arc` to share between the encoder and the save path.
-#[derive(Debug)]
 pub struct ReplayBuffer {
-    inner: Mutex<Inner>,
+    sh: Arc<Shared>,
+}
+
+impl std::fmt::Debug for ReplayBuffer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ReplayBuffer").finish_non_exhaustive()
+    }
 }
 
 impl ReplayBuffer {
-    /// Creates a buffer keeping at least `max_duration` of history, bounded by `max_bytes`.
+    /// RAM-only buffer keeping at least `max_duration` of history, bounded by `max_bytes`.
     pub fn new(max_duration: Duration, max_bytes: usize) -> Self {
+        Self::build(max_duration, max_bytes, None)
+    }
+
+    /// Buffer that lives in RAM up to `setup.ram_limit_bytes` while enough system RAM is
+    /// free, and spills to a ring file in `setup.buffer_dir` otherwise.
+    /// Call [`maintain`](Self::maintain) every ~2 s.
+    pub fn with_storage(max_duration: Duration, setup: StorageSetup) -> anyhow::Result<Self> {
+        let policy = StoragePolicy::new(setup.ram_limit_bytes, setup.min_free_ram_bytes);
+        Self::with_storage_policy(max_duration, setup, policy)
+    }
+
+    /// Like [`with_storage`](Self::with_storage) with a custom policy (tests).
+    pub fn with_storage_policy(
+        max_duration: Duration,
+        setup: StorageSetup,
+        policy: StoragePolicy,
+    ) -> anyhow::Result<Self> {
+        prepare_buffer_dir(&setup.buffer_dir)?;
+        let ram_max = usize::try_from(setup.ram_limit_bytes / 4 * 5).unwrap_or(usize::MAX);
+        let ctx = StorageCtx {
+            setup,
+            policy: Mutex::new(policy),
+            min_ring_bytes: AtomicU64::new(64 << 20),
+        };
+        let b = Self::build(max_duration, ram_max, Some(ctx));
+        let sh = b.sh.clone();
+        let h = std::thread::Builder::new()
+            .name("buffer-spill".into())
+            .spawn(move || writer_loop(&sh))?;
+        *b.sh.writer.lock().unwrap_or_else(|e| e.into_inner()) = Some(h);
+        Ok(b)
+    }
+
+    /// Overrides the minimum ring file size (default 64 MB). Mainly for tests.
+    pub fn set_min_ring_bytes(&self, bytes: u64) {
+        if let Some(st) = &self.sh.storage {
+            st.min_ring_bytes.store(bytes, Ordering::Relaxed);
+        }
+    }
+
+    fn build(max_duration: Duration, max_bytes: usize, storage: Option<StorageCtx>) -> Self {
         Self {
-            inner: Mutex::new(Inner {
-                max_duration_us: duration_us(max_duration),
-                max_bytes,
-                streams: Vec::new(),
-                video_streams: Vec::new(),
-                packets: VecDeque::new(),
-                base_seq: 0,
-                keyframes: VecDeque::new(),
-                bytes: 0,
-                newest_ts_us: i64::MIN,
+            sh: Arc::new(Shared {
+                inner: Mutex::new(Inner {
+                    max_duration_us: duration_us(max_duration),
+                    max_bytes,
+                    streams: Vec::new(),
+                    video_streams: Vec::new(),
+                    entries: VecDeque::new(),
+                    base_seq: 0,
+                    keyframes: VecDeque::new(),
+                    bytes: 0,
+                    ram_bytes: 0,
+                    disk_bytes: 0,
+                    newest_ts_us: i64::MIN,
+                    mode: Backend::Ram,
+                    ring: None,
+                    write_seq: 0,
+                    pins: 0,
+                    stop: false,
+                }),
+                cv: Condvar::new(),
+                storage,
+                writer: Mutex::new(None),
             }),
         }
     }
 
     fn lock(&self) -> MutexGuard<'_, Inner> {
-        // A panic while holding the lock cannot leave Inner inconsistent in a harmful way.
-        self.inner.lock().unwrap_or_else(|e| e.into_inner())
+        self.sh.lock()
     }
 
     /// Declares the streams. Call before pushing packets.
@@ -167,38 +491,61 @@ impl ReplayBuffer {
         g.evict();
     }
 
-    /// Appends a packet (amortized O(1)) and evicts old history.
+    /// Appends a packet (amortized O(1), never does I/O) and evicts old history.
     pub fn push(&self, packet: Packet) {
         let mut g = self.lock();
         if g.is_video(packet.stream) && packet.keyframe {
-            let seq = g.base_seq + g.packets.len() as u64;
+            let seq = g.base_seq + g.entries.len() as u64;
             g.keyframes.push_back(KeyEntry {
                 seq,
                 ts_us: packet.ts_us,
             });
         }
         g.newest_ts_us = g.newest_ts_us.max(packet.ts_us);
-        g.bytes += packet.data.len();
-        g.packets.push_back(packet);
+        let len = packet.data.len();
+        g.bytes += len;
+        g.ram_bytes += len;
+        let spill = g.mode == Backend::Disk && len > 0;
+        let payload = if spill {
+            Payload::Queued(packet.data)
+        } else {
+            Payload::Ram(packet.data)
+        };
+        g.entries.push_back(Entry {
+            stream: packet.stream,
+            pts: packet.pts,
+            dts: packet.dts,
+            duration: packet.duration,
+            ts_us: packet.ts_us,
+            keyframe: packet.keyframe,
+            len,
+            payload,
+        });
         g.evict();
+        drop(g);
+        if spill {
+            self.sh.cv.notify_one();
+        }
     }
 
     /// Removes all packets (streams are kept).
     pub fn clear(&self) {
         let mut g = self.lock();
-        g.packets.clear();
+        while !g.entries.is_empty() {
+            g.pop_front();
+        }
         g.keyframes.clear();
-        g.bytes = 0;
-        g.base_seq = 0;
         g.newest_ts_us = i64::MIN;
+        g.drain_ring();
     }
 
     /// Cuts the last `last` of history, starting at a video keyframe.
     ///
     /// Starts at the latest keyframe at or before `newest - last`, or the oldest keyframe
-    /// if there is not enough history. Returns `None` if no keyframe has been buffered.
+    /// if there is not enough history. Returns `None` if no keyframe has been buffered
+    /// (or the disk ring could not be read). Disk payloads are read on the calling thread.
     pub fn snapshot(&self, last: Duration) -> Option<ClipData> {
-        let g = self.lock();
+        let mut g = self.lock();
         let first = g.keyframes.front()?;
         let target = g.newest_ts_us.saturating_sub(duration_us(last));
         let idx = g.keyframes.partition_point(|k| k.ts_us <= target);
@@ -207,31 +554,162 @@ impl ReplayBuffer {
         } else {
             g.keyframes[idx - 1]
         };
-        let packets: Vec<Packet> = g
-            .packets
-            .iter()
-            // Not skipped by sequence number: audio of the keyframe's instant is usually pushed before the
-            // video keyframe itself (encoder latency), so select purely by timestamp.
-            .filter(|p| p.ts_us >= kf.ts_us)
-            .cloned()
-            .collect();
-        Some(ClipData {
-            streams: g.streams.clone(),
-            packets,
-        })
+        let mut packets: Vec<Packet> = Vec::new();
+        let mut reads: Vec<(usize, u64, usize)> = Vec::new();
+        // Not skipped by sequence number: audio of the keyframe's instant is usually pushed before the
+        // video keyframe itself (encoder latency), so select purely by timestamp.
+        for e in g.entries.iter().filter(|p| p.ts_us >= kf.ts_us) {
+            let data = match &e.payload {
+                Payload::Ram(b) | Payload::Queued(b) => b.clone(),
+                Payload::Disk(off) => {
+                    reads.push((packets.len(), *off, e.len));
+                    Bytes::new()
+                }
+            };
+            packets.push(Packet {
+                stream: e.stream,
+                pts: e.pts,
+                dts: e.dts,
+                duration: e.duration,
+                ts_us: e.ts_us,
+                keyframe: e.keyframe,
+                data,
+            });
+        }
+        let streams = g.streams.clone();
+        if reads.is_empty() {
+            return Some(ClipData { streams, packets });
+        }
+        let file = g.ring.as_ref()?.file();
+        g.pins += 1;
+        drop(g);
+        let res = read_disk_payloads(&file, &mut packets, &reads);
+        {
+            let mut g = self.lock();
+            g.pins -= 1;
+            g.drain_ring();
+        }
+        if let Err(e) = res {
+            tracing::error!("reading buffered packets from disk failed: {e}");
+            return None;
+        }
+        Some(ClipData { streams, packets })
     }
 
     pub fn stats(&self) -> BufferStats {
         let g = self.lock();
-        let duration = match g.packets.front() {
+        let duration = match g.entries.front() {
             Some(front) => Duration::from_micros((g.newest_ts_us - front.ts_us).max(0) as u64),
             None => Duration::ZERO,
         };
         BufferStats {
             duration,
             bytes: g.bytes,
-            packets: g.packets.len(),
+            packets: g.entries.len(),
+            ram_bytes: g.ram_bytes,
+            disk_bytes: g.disk_bytes,
+            backend: g.mode,
         }
+    }
+
+    /// Current backend for new packets.
+    pub fn backend(&self) -> Backend {
+        self.lock().mode
+    }
+
+    /// Evaluates the storage policy and switches backend if needed. Cheap; call every ~2 s
+    /// from any thread (e.g. the app's main loop). No-op for RAM-only buffers.
+    pub fn maintain(&self) {
+        let Some(st) = &self.sh.storage else { return };
+        let (mode, need) = {
+            let g = self.lock();
+            (g.mode, g.projected_bytes())
+        };
+        let decision =
+            st.policy
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .decide(mode, need, Instant::now());
+        if let Some((to, reason)) = decision {
+            tracing::info!("buffer storage: {mode:?} -> {to:?} ({reason})");
+            self.switch(to);
+        }
+    }
+
+    /// Forces a backend (bypasses the policy). Used by `maintain`, tests and tools.
+    pub fn force_backend(&self, to: Backend) {
+        if self.sh.storage.is_some() {
+            self.switch(to);
+        }
+    }
+
+    fn switch(&self, to: Backend) {
+        let Some(st) = &self.sh.storage else { return };
+        match to {
+            Backend::Disk => {
+                let (have_ring, est) = {
+                    let g = self.lock();
+                    let bps: i64 = g.streams.iter().map(|s| s.bit_rate.max(0)).sum();
+                    let secs = (g.max_duration_us / 1_000_000).max(1) as u64;
+                    let est = (bps as u64 / 8 * secs).max(g.bytes as u64);
+                    (g.ring.is_some(), est + est / 5)
+                };
+                let ring = if have_ring {
+                    None
+                } else {
+                    let floor = st.min_ring_bytes.load(Ordering::Relaxed);
+                    match Ring::create(&st.setup.buffer_dir, est.max(floor)) {
+                        Ok(r) => Some(r),
+                        Err(e) => {
+                            tracing::error!(
+                                "cannot create buffer ring file, staying in RAM: {e:#}"
+                            );
+                            return;
+                        }
+                    }
+                };
+                let mut g = self.lock();
+                if g.ring.is_none() {
+                    g.ring = ring;
+                }
+                g.switch_to_disk();
+                drop(g);
+                self.sh.cv.notify_all();
+            }
+            Backend::Ram => {
+                let ram_max = self.sh.ram_max();
+                self.lock().switch_to_ram(ram_max);
+            }
+        }
+    }
+
+    /// Stops the spill thread and deletes the ring file; the buffer keeps working in RAM.
+    /// Also done on drop. Call on clean app shutdown.
+    pub fn shutdown(&self) {
+        {
+            let mut g = self.lock();
+            g.stop = true;
+        }
+        self.sh.cv.notify_all();
+        if let Some(h) = self
+            .sh
+            .writer
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            let _ = h.join();
+        }
+        let mut g = self.lock();
+        // Disk-only payloads would be lost; this is only called on shutdown.
+        g.mode = Backend::Ram;
+        g.ring = None;
+    }
+}
+
+impl Drop for ReplayBuffer {
+    fn drop(&mut self) {
+        self.shutdown();
     }
 }
 
@@ -434,5 +912,198 @@ mod tests {
             c.join().unwrap();
         }
         assert!(b.stats().bytes <= (1 << 20) + 30 * 200);
+    }
+    // ---- storage backend tests ----
+
+    use crate::storage::{Backend, StoragePolicy, StorageSetup};
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+
+    fn data_pkt(stream: u32, ts_ms: i64, key: bool) -> Packet {
+        let len = 50 + (ts_ms % 37) as usize * 3;
+        let data: Vec<u8> = (0..len)
+            .map(|i| (ts_ms as u8).wrapping_add(i as u8) ^ stream as u8)
+            .collect();
+        Packet {
+            data: Bytes::from(data),
+            ..pkt(stream, ts_ms, key, 0)
+        }
+    }
+
+    fn check(p: &Packet) {
+        let want = data_pkt(p.stream, p.ts_us / 1000, p.keyframe);
+        assert_eq!(
+            p.data,
+            want.data,
+            "payload mismatch at {} ms",
+            p.ts_us / 1000
+        );
+    }
+
+    fn disk_buf(dir: &std::path::Path, dur_s: u64, free_mb: Arc<AtomicU64>) -> ReplayBuffer {
+        let f = free_mb;
+        let mut policy = StoragePolicy::with_free_ram(
+            1 << 30,
+            3 << 30,
+            Arc::new(move || Some(f.load(Ordering::Relaxed) << 20)),
+        );
+        policy.min_dwell = Duration::ZERO;
+        let b = ReplayBuffer::with_storage_policy(
+            Duration::from_secs(dur_s),
+            StorageSetup {
+                buffer_dir: dir.join(".buffer"),
+                ram_limit_bytes: 1 << 30,
+                min_free_ram_bytes: 3 << 30,
+            },
+            policy,
+        )
+        .unwrap();
+        b.set_streams(vec![info(0, MediaKind::Video), info(1, MediaKind::Audio)]);
+        b
+    }
+
+    fn push_range(b: &ReplayBuffer, from: i64, to: i64) {
+        for i in from..to {
+            b.push(data_pkt(0, i * 100, i % 20 == 0));
+            b.push(data_pkt(1, i * 100 + 10, false));
+        }
+    }
+
+    fn wait_migrated(b: &ReplayBuffer) {
+        for _ in 0..500 {
+            if b.stats().ram_bytes == 0 {
+                return;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        panic!("migration did not finish: {:?}", b.stats());
+    }
+
+    #[test]
+    fn ram_to_disk_to_ram_payloads_identical() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = disk_buf(dir.path(), 600, Arc::new(AtomicU64::new(100_000)));
+        push_range(&b, 0, 1500);
+        let before = b.snapshot(Duration::from_secs(1000)).unwrap();
+        before.packets.iter().for_each(check);
+        let ring_file = dir
+            .path()
+            .join(".buffer")
+            .join(crate::storage::RING_FILE_NAME);
+        b.force_backend(Backend::Disk);
+        // snapshot right after the switch, while migration may still be running
+        let during = b.snapshot(Duration::from_secs(1000)).unwrap();
+        assert_eq!(during.packets.len(), before.packets.len());
+        during.packets.iter().for_each(check);
+        wait_migrated(&b);
+        let st = b.stats();
+        assert_eq!(st.backend, Backend::Disk);
+        assert_eq!(st.disk_bytes, st.bytes);
+        let after = b.snapshot(Duration::from_secs(1000)).unwrap();
+        assert_eq!(after.packets.len(), before.packets.len());
+        after.packets.iter().for_each(check);
+        assert!(ring_file.exists());
+        // keep pushing on disk, then back to RAM
+        push_range(&b, 1500, 2000);
+        b.force_backend(Backend::Ram);
+        push_range(&b, 2000, 2200);
+        let s = b.snapshot(Duration::from_secs(1000)).unwrap();
+        s.packets.iter().for_each(check);
+        assert!(s.packets.len() > before.packets.len());
+        drop(b);
+        assert!(!ring_file.exists(), "ring file removed on drop");
+    }
+
+    #[test]
+    fn ring_wraps_with_small_file() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = disk_buf(dir.path(), 20, Arc::new(AtomicU64::new(100_000)));
+        b.set_min_ring_bytes(64 * 1024);
+        b.force_backend(Backend::Disk);
+        // ~8 KB per second of history; 20 s kept -> ring (64 KB, grows if needed) wraps many times
+        for chunk in 0..40 {
+            push_range(&b, chunk * 100, chunk * 100 + 100);
+            let s = b.snapshot(Duration::from_secs(15)).unwrap();
+            s.packets.iter().for_each(check);
+            assert!(s.packets[0].keyframe);
+        }
+        wait_migrated(&b);
+        let st = b.stats();
+        assert!(st.duration < Duration::from_secs(23), "{st:?}");
+        b.snapshot(Duration::from_secs(1000))
+            .unwrap()
+            .packets
+            .iter()
+            .for_each(check);
+    }
+
+    #[test]
+    fn maintain_follows_policy() {
+        let dir = tempfile::tempdir().unwrap();
+        let free = Arc::new(AtomicU64::new(100_000));
+        let b = disk_buf(dir.path(), 600, free.clone());
+        push_range(&b, 0, 100);
+        b.maintain();
+        assert_eq!(b.backend(), Backend::Ram);
+        free.store(1000, Ordering::Relaxed);
+        b.maintain();
+        assert_eq!(b.backend(), Backend::Disk);
+        free.store(4000, Ordering::Relaxed); // inside hysteresis band
+        b.maintain();
+        assert_eq!(b.backend(), Backend::Disk);
+        free.store(100_000, Ordering::Relaxed);
+        b.maintain();
+        assert_eq!(b.backend(), Backend::Ram);
+        b.snapshot(Duration::from_secs(100))
+            .unwrap()
+            .packets
+            .iter()
+            .for_each(check);
+    }
+
+    #[test]
+    fn concurrent_push_snapshot_migrate_stress() {
+        let dir = tempfile::tempdir().unwrap();
+        let b = Arc::new(disk_buf(dir.path(), 10, Arc::new(AtomicU64::new(100_000))));
+        b.set_min_ring_bytes(32 * 1024);
+        let done = Arc::new(AtomicBool::new(false));
+        let toggler = {
+            let (b, done) = (b.clone(), done.clone());
+            std::thread::spawn(move || {
+                let mut disk = false;
+                while !done.load(Ordering::Relaxed) {
+                    disk = !disk;
+                    b.force_backend(if disk { Backend::Disk } else { Backend::Ram });
+                    std::thread::sleep(Duration::from_millis(3));
+                }
+            })
+        };
+        let snaps: Vec<_> = (0..3)
+            .map(|_| {
+                let (b, done) = (b.clone(), done.clone());
+                std::thread::spawn(move || {
+                    let mut n = 0;
+                    while !done.load(Ordering::Relaxed) {
+                        if let Some(s) = b.snapshot(Duration::from_secs(5)) {
+                            assert!(s.packets[0].keyframe);
+                            s.packets.iter().for_each(check);
+                            n += 1;
+                        }
+                    }
+                    n
+                })
+            })
+            .collect();
+        push_range(&b, 0, 6000);
+        done.store(true, Ordering::Relaxed);
+        toggler.join().unwrap();
+        let total: i32 = snaps.into_iter().map(|h| h.join().unwrap()).sum();
+        assert!(total > 0);
+        b.force_backend(Backend::Disk);
+        wait_migrated(&b);
+        b.snapshot(Duration::from_secs(1000))
+            .unwrap()
+            .packets
+            .iter()
+            .for_each(check);
     }
 }

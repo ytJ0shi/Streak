@@ -48,6 +48,10 @@ impl Streams {
 pub struct Pipeline {
     session: CaptureSession,
     enc: VideoEncoder,
+    /// GDI device name of the captured monitor (for toast placement).
+    pub monitor_name: String,
+    /// Output size in pixels.
+    pub size: (u32, u32),
 }
 
 /// Picks the configured monitor (falling back to primary) and logs all monitors.
@@ -178,7 +182,12 @@ impl Pipeline {
             Box::new(enc.surface_pool()),
             Box::new(move |f| handle.submit(f)),
         )?;
-        Ok(Pipeline { session, enc })
+        Ok(Pipeline {
+            session,
+            enc,
+            monitor_name: monitor.name.clone(),
+            size: (w, h),
+        })
     }
 
     /// Error that ended the pipeline, if any.

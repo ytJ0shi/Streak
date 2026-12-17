@@ -82,7 +82,10 @@ impl Converter {
         unsafe {
             let vdev: ID3D11VideoDevice = gpu.device.cast()?;
             let vctx: ID3D11VideoContext = gpu.context.cast()?;
-            let rate = DXGI_RATIONAL { Numerator: fps, Denominator: 1 };
+            let rate = DXGI_RATIONAL {
+                Numerator: fps,
+                Denominator: 1,
+            };
             let desc = D3D11_VIDEO_PROCESSOR_CONTENT_DESC {
                 InputFrameFormat: D3D11_VIDEO_FRAME_FORMAT_PROGRESSIVE,
                 InputFrameRate: rate,
@@ -95,31 +98,60 @@ impl Converter {
             };
             let en = vdev.CreateVideoProcessorEnumerator(&desc)?;
             let vp = vdev.CreateVideoProcessor(&en, 0)?;
-            let sr = RECT { left: 0, top: 0, right: src.0 as i32, bottom: src.1 as i32 };
-            let dr = RECT { left: 0, top: 0, right: dst.0 as i32, bottom: dst.1 as i32 };
+            let sr = RECT {
+                left: 0,
+                top: 0,
+                right: src.0 as i32,
+                bottom: src.1 as i32,
+            };
+            let dr = RECT {
+                left: 0,
+                top: 0,
+                right: dst.0 as i32,
+                bottom: dst.1 as i32,
+            };
             vctx.VideoProcessorSetStreamSourceRect(&vp, 0, true, Some(&sr));
             vctx.VideoProcessorSetStreamDestRect(&vp, 0, true, Some(&dr));
             vctx.VideoProcessorSetOutputTargetRect(&vp, true, Some(&dr));
             vctx.VideoProcessorSetStreamAutoProcessingMode(&vp, 0, false);
             // Input: full-range RGB. Output: BT.709, limited (16-235) range.
             let in_cs = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: 0 };
-            let out_cs = D3D11_VIDEO_PROCESSOR_COLOR_SPACE { _bitfield: (1 << 2) | (1 << 4) };
+            let out_cs = D3D11_VIDEO_PROCESSOR_COLOR_SPACE {
+                _bitfield: (1 << 2) | (1 << 4),
+            };
             vctx.VideoProcessorSetStreamColorSpace(&vp, 0, &in_cs);
             vctx.VideoProcessorSetOutputColorSpace(&vp, &out_cs);
-            Ok(Self { vdev, vctx, en, vp, in_views: HashMap::new(), out_views: HashMap::new() })
+            Ok(Self {
+                vdev,
+                vctx,
+                en,
+                vp,
+                in_views: HashMap::new(),
+                out_views: HashMap::new(),
+            })
         }
     }
 
-    pub fn convert(&mut self, src: &ID3D11Texture2D, dst: &ID3D11Texture2D, dst_index: u32) -> Result<()> {
+    pub fn convert(
+        &mut self,
+        src: &ID3D11Texture2D,
+        dst: &ID3D11Texture2D,
+        dst_index: u32,
+    ) -> Result<()> {
         unsafe {
             let sk = src.as_raw() as usize;
             if !self.in_views.contains_key(&sk) {
                 let mut d = D3D11_VIDEO_PROCESSOR_INPUT_VIEW_DESC::default();
                 d.ViewDimension = D3D11_VPIV_DIMENSION_TEXTURE2D;
-                d.Anonymous.Texture2D = D3D11_TEX2D_VPIV { MipSlice: 0, ArraySlice: 0 };
+                d.Anonymous.Texture2D = D3D11_TEX2D_VPIV {
+                    MipSlice: 0,
+                    ArraySlice: 0,
+                };
                 let mut v = None;
-                self.vdev.CreateVideoProcessorInputView(src, &self.en, &d, Some(&mut v))?;
-                self.in_views.insert(sk, v.ok_or_else(|| anyhow!("in view"))?);
+                self.vdev
+                    .CreateVideoProcessorInputView(src, &self.en, &d, Some(&mut v))?;
+                self.in_views
+                    .insert(sk, v.ok_or_else(|| anyhow!("in view"))?);
             }
             let dk = (dst.as_raw() as usize, dst_index);
             if !self.out_views.contains_key(&dk) {
@@ -131,8 +163,10 @@ impl Converter {
                     ArraySize: 1,
                 };
                 let mut v = None;
-                self.vdev.CreateVideoProcessorOutputView(dst, &self.en, &d, Some(&mut v))?;
-                self.out_views.insert(dk, v.ok_or_else(|| anyhow!("out view"))?);
+                self.vdev
+                    .CreateVideoProcessorOutputView(dst, &self.en, &d, Some(&mut v))?;
+                self.out_views
+                    .insert(dk, v.ok_or_else(|| anyhow!("out view"))?);
             }
             let in_view = self.in_views[&sk].clone();
             let out_view = &self.out_views[&dk];
@@ -141,7 +175,9 @@ impl Converter {
                 pInputSurface: ManuallyDrop::new(Some(in_view)),
                 ..Default::default()
             };
-            let r = self.vctx.VideoProcessorBlt(&self.vp, out_view, 0, std::slice::from_ref(&stream));
+            let r =
+                self.vctx
+                    .VideoProcessorBlt(&self.vp, out_view, 0, std::slice::from_ref(&stream));
             ManuallyDrop::drop(&mut stream.pInputSurface);
             r?;
             Ok(())

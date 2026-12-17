@@ -21,31 +21,58 @@ struct Tone {
 }
 
 fn scenario(name: &str) -> Result<(Vec<Tone>, RestMode)> {
-    let t = |freq, track, launch_at, dur| Tone { freq, track, launch_at, dur };
+    let t = |freq, track, launch_at, dur| Tone {
+        freq,
+        track,
+        launch_at,
+        dur,
+    };
     Ok(match name {
         // 3 mapped + 2 rest + mic = 6 captures
         "include" => (
-            vec![t(440, Some("game"), -3.0, 60.0), t(660, Some("discord"), -3.0, 60.0), t(880, Some("music"), -3.0, 60.0),
-                 t(1000, None, -3.0, 60.0), t(1200, None, -3.0, 60.0)],
+            vec![
+                t(440, Some("game"), -3.0, 60.0),
+                t(660, Some("discord"), -3.0, 60.0),
+                t(880, Some("music"), -3.0, 60.0),
+                t(1000, None, -3.0, 60.0),
+                t(1200, None, -3.0, 60.0),
+            ],
             RestMode::Include,
         ),
         // sessions appearing/disappearing in Rest while recording
         "dynamic" => (
-            vec![t(440, Some("game"), -3.0, 60.0), t(660, Some("discord"), -3.0, 60.0), t(880, Some("music"), -3.0, 60.0),
-                 t(1000, None, -3.0, 60.0), t(1200, None, 5.0, 8.0), t(1400, None, -3.0, 9.0)],
+            vec![
+                t(440, Some("game"), -3.0, 60.0),
+                t(660, Some("discord"), -3.0, 60.0),
+                t(880, Some("music"), -3.0, 60.0),
+                t(1000, None, -3.0, 60.0),
+                t(1200, None, 5.0, 8.0),
+                t(1400, None, -3.0, 9.0),
+            ],
             RestMode::Include,
         ),
         // 3 mapped + 5 rest + mic = 9 captures
         "stress" => (
-            vec![t(440, Some("game"), -3.0, 60.0), t(660, Some("discord"), -3.0, 60.0), t(880, Some("music"), -3.0, 60.0),
-                 t(1000, None, -3.0, 60.0), t(1200, None, -3.0, 60.0), t(1400, None, -3.0, 60.0),
-                 t(1600, None, -3.0, 60.0), t(1800, None, -3.0, 60.0)],
+            vec![
+                t(440, Some("game"), -3.0, 60.0),
+                t(660, Some("discord"), -3.0, 60.0),
+                t(880, Some("music"), -3.0, 60.0),
+                t(1000, None, -3.0, 60.0),
+                t(1200, None, -3.0, 60.0),
+                t(1400, None, -3.0, 60.0),
+                t(1600, None, -3.0, 60.0),
+                t(1800, None, -3.0, 60.0),
+            ],
             RestMode::Include,
         ),
         // alternative: one EXCLUDE client, exactly one mapped app
         "exclude" => (
-            vec![t(440, Some("game"), -3.0, 60.0), t(660, None, -3.0, 60.0), t(880, None, -3.0, 60.0),
-                 t(1000, None, -3.0, 60.0)],
+            vec![
+                t(440, Some("game"), -3.0, 60.0),
+                t(660, None, -3.0, 60.0),
+                t(880, None, -3.0, 60.0),
+                t(1000, None, -3.0, 60.0),
+            ],
             RestMode::Exclude,
         ),
         _ => bail!("unknown scenario {name}"),
@@ -59,7 +86,17 @@ fn ffplay_path() -> std::path::PathBuf {
 
 fn spawn_tone(freq: u32, dur: f64) -> Result<std::process::Child> {
     Ok(std::process::Command::new(ffplay_path())
-        .args(["-nodisp", "-autoexit", "-loglevel", "quiet", "-af", "volume=0.4", "-f", "lavfi", "-i"])
+        .args([
+            "-nodisp",
+            "-autoexit",
+            "-loglevel",
+            "quiet",
+            "-af",
+            "volume=0.4",
+            "-f",
+            "lavfi",
+            "-i",
+        ])
         .arg(format!("sine=frequency={freq}:duration={dur}"))
         .stdin(std::process::Stdio::null())
         .stdout(std::process::Stdio::null())
@@ -69,7 +106,14 @@ fn spawn_tone(freq: u32, dur: f64) -> Result<std::process::Child> {
 
 fn run_test(name: &str, secs: u64) -> Result<bool> {
     let (tones, rest_mode) = scenario(name)?;
-    let mut tracks: Vec<TrackCfg> = TRACKS.iter().map(|n| TrackCfg { name: n.to_string(), exes: vec![], pids: vec![] }).collect();
+    let mut tracks: Vec<TrackCfg> = TRACKS
+        .iter()
+        .map(|n| TrackCfg {
+            name: n.to_string(),
+            exes: vec![],
+            pids: vec![],
+        })
+        .collect();
     if rest_mode == RestMode::Exclude {
         tracks.retain(|t| t.name == "game");
     }
@@ -81,9 +125,21 @@ fn run_test(name: &str, secs: u64) -> Result<bool> {
         if tone.launch_at < 0.0 {
             let c = spawn_tone(tone.freq, tone.dur)?;
             if let Some(tr) = tone.track {
-                cfg.lock().unwrap().tracks.iter_mut().find(|t| t.name == tr).unwrap().pids.push(c.id());
+                cfg.lock()
+                    .unwrap()
+                    .tracks
+                    .iter_mut()
+                    .find(|t| t.name == tr)
+                    .unwrap()
+                    .pids
+                    .push(c.id());
             }
-            println!("launched sine {} Hz pid {} -> {}", tone.freq, c.id(), tone.track.unwrap_or("REST"));
+            println!(
+                "launched sine {} Hz pid {} -> {}",
+                tone.freq,
+                c.id(),
+                tone.track.unwrap_or("REST")
+            );
             children.push(c);
         } else {
             pending.push(tone);
@@ -102,9 +158,21 @@ fn run_test(name: &str, secs: u64) -> Result<bool> {
             if el >= tone.launch_at {
                 if let Ok(c) = spawn_tone(tone.freq, tone.dur) {
                     if let Some(tr) = tone.track {
-                        cfg.lock().unwrap().tracks.iter_mut().find(|t| t.name == tr).unwrap().pids.push(c.id());
+                        cfg.lock()
+                            .unwrap()
+                            .tracks
+                            .iter_mut()
+                            .find(|t| t.name == tr)
+                            .unwrap()
+                            .pids
+                            .push(c.id());
                     }
-                    println!("[t={el:.1}s] launched sine {} Hz pid {} -> {}", tone.freq, c.id(), tone.track.unwrap_or("REST"));
+                    println!(
+                        "[t={el:.1}s] launched sine {} Hz pid {} -> {}",
+                        tone.freq,
+                        c.id(),
+                        tone.track.unwrap_or("REST")
+                    );
                     children.push(c);
                 }
                 false
@@ -123,9 +191,20 @@ fn run_test(name: &str, secs: u64) -> Result<bool> {
         let _ = c.wait();
     }
     let cpu_pct = (cpu1 - cpu0) / wall * 100.0;
-    println!("\n== resource: CPU {cpu_pct:.2} % of one core avg over {wall:.1}s, working set {:.1} MB (peak {:.1} MB)", ws, peak);
+    println!(
+        "\n== resource: CPU {cpu_pct:.2} % of one core avg over {wall:.1}s, working set {:.1} MB (peak {:.1} MB)",
+        ws, peak
+    );
 
-    println!("manager scan: {} scans, avg {:.1} ms", sources::SCAN_N.load(std::sync::atomic::Ordering::Relaxed), sources::SCAN_US.load(std::sync::atomic::Ordering::Relaxed) as f64 / 1000.0 / sources::SCAN_N.load(std::sync::atomic::Ordering::Relaxed).max(1) as f64);
+    println!(
+        "manager scan: {} scans, avg {:.1} ms",
+        sources::SCAN_N.load(std::sync::atomic::Ordering::Relaxed),
+        sources::SCAN_US.load(std::sync::atomic::Ordering::Relaxed) as f64
+            / 1000.0
+            / sources::SCAN_N
+                .load(std::sync::atomic::Ordering::Relaxed)
+                .max(1) as f64
+    );
     let n_frames = (secs * SR) as usize;
     let out = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("out");
     std::fs::create_dir_all(&out)?;
@@ -141,11 +220,20 @@ fn run_real(args: &[String], secs: u64) -> Result<()> {
     while i < args.len() {
         match args[i].as_str() {
             "--map" => {
-                let (n, v) = args[i + 1].split_once('=').ok_or_else(|| anyhow::anyhow!("--map name=exe1,exe2"))?;
-                tracks.push(TrackCfg { name: n.into(), exes: v.split(',').map(|s| s.to_lowercase()).collect(), pids: vec![] });
+                let (n, v) = args[i + 1]
+                    .split_once('=')
+                    .ok_or_else(|| anyhow::anyhow!("--map name=exe1,exe2"))?;
+                tracks.push(TrackCfg {
+                    name: n.into(),
+                    exes: v.split(',').map(|s| s.to_lowercase()).collect(),
+                    pids: vec![],
+                });
                 i += 2;
             }
-            "--rest-exclude" => { rest_mode = RestMode::Exclude; i += 1; }
+            "--rest-exclude" => {
+                rest_mode = RestMode::Exclude;
+                i += 1;
+            }
             _ => i += 1,
         }
     }
@@ -164,16 +252,25 @@ fn run_real(args: &[String], secs: u64) -> Result<()> {
 
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
-    let secs = args.iter().position(|a| a == "--secs").and_then(|i| args.get(i + 1)).and_then(|s| s.parse().ok()).unwrap_or(20u64);
+    let secs = args
+        .iter()
+        .position(|a| a == "--secs")
+        .and_then(|i| args.get(i + 1))
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(20u64);
     match args.first().map(String::as_str) {
         Some("test") => {
             let name = args.get(1).map(String::as_str).unwrap_or("include");
             let ok = run_test(name, secs)?;
             println!("\nRESULT {name}: {}", if ok { "PASS" } else { "FAIL" });
-            if !ok { std::process::exit(1); }
+            if !ok {
+                std::process::exit(1);
+            }
         }
         Some("run") => run_real(&args[1..], secs)?,
-        _ => println!("usage: spike-audio test <include|dynamic|stress|exclude> [--secs N]\n       spike-audio run --map game=cs2.exe --map discord=Discord.exe --map music=Spotify.exe,AppleMusic.exe [--rest-exclude] [--secs N]"),
+        _ => println!(
+            "usage: spike-audio test <include|dynamic|stress|exclude> [--secs N]\n       spike-audio run --map game=cs2.exe --map discord=Discord.exe --map music=Spotify.exe,AppleMusic.exe [--rest-exclude] [--secs N]"
+        ),
     }
     Ok(())
 }
