@@ -39,14 +39,36 @@ struct Out<'a> {
 /// lands at 0. Packets must be in decode order per stream. Works for video-only and for any number
 /// of additional (e.g. AAC) streams.
 pub fn write_mp4(path: &Path, streams: &[StreamInfo], packets: &[Packet]) -> Result<()> {
-    let r = write_mp4_inner(path, streams, packets);
+    write_mp4_chapters(path, streams, packets, &[])
+}
+
+/// A chapter at an absolute `ts_us` (same timeline as the packets).
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Chapter {
+    pub ts_us: i64,
+    pub title: String,
+}
+
+/// [`write_mp4`] plus MP4 chapters (one per entry; entries before the clip start are dropped).
+pub fn write_mp4_chapters(
+    path: &Path,
+    streams: &[StreamInfo],
+    packets: &[Packet],
+    chapters: &[Chapter],
+) -> Result<()> {
+    let r = write_mp4_inner(path, streams, packets, chapters);
     if r.is_err() {
         let _ = std::fs::remove_file(path);
     }
     r
 }
 
-fn write_mp4_inner(path: &Path, streams: &[StreamInfo], packets: &[Packet]) -> Result<()> {
+fn write_mp4_inner(
+    path: &Path,
+    streams: &[StreamInfo],
+    packets: &[Packet],
+    chapters: &[Chapter],
+) -> Result<()> {
     if streams.is_empty() {
         bail!("no streams to write");
     }
@@ -146,6 +168,7 @@ fn write_mp4_inner(path: &Path, streams: &[StreamInfo], packets: &[Packet]) -> R
             }
         }
     }
+    add_chapters(&mut out, chapters, t0, tb_to_us_end(&selected, streams))?;
     let mut opts = Some(AVDictionary::new(c"movflags", c"+faststart", 0));
     out.write_header(&mut opts).context("write_header")?;
 
@@ -181,6 +204,56 @@ fn write_mp4_inner(path: &Path, streams: &[StreamInfo], packets: &[Packet]) -> R
             .context("write packet")?;
     }
     out.write_trailer().context("write_trailer")?;
+    Ok(())
+}
+
+/// End of the clip in microseconds relative to nothing: the largest dts+duration among selected packets.
+fn tb_to_us_end(selected: &[Out], streams: &[StreamInfo]) -> i64 {
+    selected
+        .iter()
+        .map(|o| tb_to_us(o.dts + o.pkt.duration, streams[o.out_stream].time_base) as i64)
+        .max()
+        .unwrap_or(0)
+}
+
+/// Adds chapters (millisecond time base, relative to `t0`) before `write_header`.
+fn add_chapters(
+    out: &mut AVFormatContextOutput,
+    chapters: &[Chapter],
+    t0: i64,
+    end_us: i64,
+) -> Result<()> {
+    let mut list: Vec<&Chapter> = chapters.iter().filter(|c| c.ts_us >= t0).collect();
+    list.sort_by_key(|c| c.ts_us);
+    let end_ms = (end_us / 1000).max(1);
+    for (i, c) in list.iter().enumerate() {
+        let start = (c.ts_us - t0) / 1000;
+        let next = list.get(i + 1).map_or(end_ms, |n| (n.ts_us - t0) / 1000);
+        let end = next.max(start + 1);
+        let title = CString::new(c.title.as_str())?;
+        // SAFETY: the chapter is allocated with av_mallocz and owned by the format context afterwards
+        // (freed by avformat_free_context); `chapters`/`nb_chapters` are updated via av_dynarray_add.
+        unsafe {
+            let ctx = out.as_mut_ptr();
+            let ch =
+                ffi::av_mallocz(std::mem::size_of::<ffi::AVChapter>()).cast::<ffi::AVChapter>();
+            if ch.is_null() {
+                bail!("out of memory allocating chapter");
+            }
+            (*ch).id = i as i64;
+            (*ch).time_base = ffi::AVRational { num: 1, den: 1000 };
+            (*ch).start = start;
+            (*ch).end = end;
+            ffi::av_dict_set(&mut (*ch).metadata, c"title".as_ptr(), title.as_ptr(), 0);
+            let mut n = (*ctx).nb_chapters as i32;
+            ffi::av_dynarray_add(
+                std::ptr::addr_of_mut!((*ctx).chapters).cast(),
+                &mut n,
+                ch.cast(),
+            );
+            (*ctx).nb_chapters = n as u32;
+        }
+    }
     Ok(())
 }
 

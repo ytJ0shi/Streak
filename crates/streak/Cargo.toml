@@ -13,6 +13,7 @@ streak-core = { path = "../streak-core" }
 streak-capture = { path = "../streak-capture" }
 streak-encode = { path = "../streak-encode" }
 streak-audio = { path = "../streak-audio" }
+streak-games = { path = "../streak-games" }
 global-hotkey = "0.7"
 tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tracing-appender = "0.2"

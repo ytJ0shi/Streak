@@ -1123,6 +1123,7 @@ dependencies = [
  "streak-capture",
  "streak-core",
  "streak-encode",
+ "streak-games",
  "tracing",
  "tracing-appender",
  "tracing-subscriber",
@@ -1177,6 +1178,19 @@ dependencies = [
  "streak-core",
  "tracing",
  "tracing-subscriber",
+ "windows",
+]
+
+[[package]]
+name = "streak-games"
+version = "0.1.0"
+dependencies = [
+ "anyhow",
+ "serde_json",
+ "streak-core",
+ "tempfile",
+ "tiny_http",
+ "tracing",
  "windows",
 ]
 

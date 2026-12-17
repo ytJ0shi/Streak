@@ -3,6 +3,7 @@
 pub mod audio;
 pub mod buffer;
 pub mod cleanup;
+pub mod clip_policy;
 pub mod config;
 pub mod packet;
 pub mod storage;
