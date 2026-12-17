@@ -17,16 +17,20 @@ use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use pipeline::{Continuity, Pipeline, SharedContinuity, SharedStreams, Streams};
 use std::collections::VecDeque;
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 use streak_core::audio::Track;
 use streak_core::buffer::{ClipData, ReplayBuffer};
 use streak_core::cleanup;
+use streak_core::clip_policy::{AutoClip, ClipPolicy, EventKind, Marker};
 use streak_core::config::Config;
+use streak_core::packet::MediaKind;
 use streak_core::storage::{Backend, StorageSetup};
 use streak_core::sysinfo;
+use streak_encode::mux::Chapter;
+use streak_games::{Cs2Integration, GameEvent};
 use tracing_subscriber::layer::SubscriberExt;
 use tracing_subscriber::util::SubscriberInitExt;
 use windows::Win32::Foundation::HANDLE;
@@ -89,6 +93,8 @@ fn trim_to_common_end(clip: &mut ClipData) {
 enum SaveEvent {
     Done {
         game: Option<String>,
+        /// Set for auto clips: what happened in them ("3 kills").
+        auto: Option<String>,
         secs: f64,
         mib: f64,
     },
@@ -100,76 +106,312 @@ fn fmt_mmss(secs: f64) -> String {
     format!("{}:{:02}", s / 60, s % 60)
 }
 
-/// Saves a clip on a worker thread; returns false if nothing was started.
+/// One clip to write.
+struct Job {
+    clip: ClipData,
+    game: Option<String>,
+    /// `Some(summary)` for auto clips.
+    auto: Option<String>,
+    markers: Vec<Marker>,
+}
+
+/// Single writer thread: clips are written one after another; submitting never drops a job.
+struct SaveWorker {
+    tx: Sender<Job>,
+    pending: Arc<AtomicUsize>,
+}
+
+impl SaveWorker {
+    fn spawn(cfg: &Config, events: &Sender<SaveEvent>) -> Self {
+        let (tx, rx) = channel::<Job>();
+        let pending = Arc::new(AtomicUsize::new(0));
+        let dir = cfg.resolved_clips_dir();
+        let cleanup_max = cfg
+            .storage
+            .cleanup_enabled
+            .then(|| u64::from(cfg.storage.cleanup_max_gb) << 30);
+        let (events, count) = (events.clone(), pending.clone());
+        std::thread::spawn(move || {
+            while let Ok(job) = rx.recv() {
+                write_job(job, &dir, cleanup_max, &events);
+                count.fetch_sub(1, Ordering::AcqRel);
+                sys::wake_main();
+            }
+        });
+        Self { tx, pending }
+    }
+
+    fn busy(&self) -> bool {
+        self.pending.load(Ordering::Acquire) > 0
+    }
+
+    fn submit(&self, job: Job) {
+        self.pending.fetch_add(1, Ordering::AcqRel);
+        if self.tx.send(job).is_err() {
+            self.pending.fetch_sub(1, Ordering::AcqRel);
+        }
+    }
+}
+
+/// Start (first video keyframe) of a clip on the shared timeline; this is time zero of the written file.
+fn clip_start_us(clip: &ClipData) -> Option<i64> {
+    let v = clip.streams.iter().find(|s| s.kind == MediaKind::Video)?;
+    clip.packets
+        .iter()
+        .find(|p| p.stream == v.index && p.keyframe)
+        .map(|p| p.ts_us)
+}
+
+fn marker_title(k: EventKind) -> String {
+    match k {
+        EventKind::Kill => "Kill".into(),
+        EventKind::Headshot => "Headshot".into(),
+        EventKind::Multikill(n) => format!("Multikill {n}"),
+        EventKind::Ace => "Ace".into(),
+        EventKind::Death => "Death".into(),
+    }
+}
+
+fn marker_json(k: EventKind) -> &'static str {
+    match k {
+        EventKind::Kill => "\"kill\"",
+        EventKind::Headshot => "\"headshot\"",
+        EventKind::Multikill(_) => "\"multikill\"",
+        EventKind::Ace => "\"ace\"",
+        EventKind::Death => "\"death\"",
+    }
+}
+
+fn sidecar_json(game: &str, start_us: i64, dur_s: f64, markers: &[Marker]) -> String {
+    let items: Vec<String> = markers
+        .iter()
+        .map(|m| {
+            let extra = match m.kind {
+                EventKind::Multikill(n) => format!(",\"count\":{n}"),
+                _ => String::new(),
+            };
+            format!(
+                "{{\"kind\":{}{extra},\"t\":{:.2}}}",
+                marker_json(m.kind),
+                (m.ts_us - start_us) as f64 / 1e6
+            )
+        })
+        .collect();
+    format!(
+        "{{\"game\":\"{}\",\"start_us\":{start_us},\"duration_s\":{dur_s:.2},\"markers\":[{}]}}\n",
+        game.replace('\\', "\\\\").replace('"', "\\\""),
+        items.join(",")
+    )
+}
+
+/// "3 kills" / "Ace" style description of an auto clip.
+fn summarize(markers: &[Marker]) -> String {
+    let kills = markers.iter().filter(|m| m.kind == EventKind::Kill).count();
+    if markers.iter().any(|m| m.kind == EventKind::Ace) {
+        "Ace".into()
+    } else if kills > 0 {
+        format!("{kills} kill{}", if kills == 1 { "" } else { "s" })
+    } else {
+        "Highlight".into()
+    }
+}
+
+fn write_job(
+    job: Job,
+    dir: &std::path::Path,
+    cleanup_max: Option<u64>,
+    events: &Sender<SaveEvent>,
+) {
+    let t0 = Instant::now();
+    let Job {
+        clip,
+        game,
+        auto,
+        markers,
+    } = job;
+    let tag = game
+        .as_deref()
+        .map_or_else(|| "Desktop".to_string(), game::file_safe);
+    let suffix = if auto.is_some() { "_auto" } else { "" };
+    let path = dir.join(format!(
+        "Streak_{tag}_{}{suffix}.mp4",
+        sys::local_timestamp()
+    ));
+    let start_us = clip_start_us(&clip);
+    let chapters: Vec<Chapter> = markers
+        .iter()
+        .map(|m| Chapter {
+            ts_us: m.ts_us,
+            title: marker_title(m.kind),
+        })
+        .collect();
+    let result = std::fs::create_dir_all(dir)
+        .with_context(|| format!("creating {}", dir.display()))
+        .and_then(|()| {
+            streak_encode::mux::write_mp4_chapters(&path, &clip.streams, &clip.packets, &chapters)
+                .context("write_mp4")
+        });
+    match result {
+        Ok(()) => {
+            let dur = match (start_us, clip.packets.iter().map(|p| p.ts_us).max()) {
+                (Some(a), Some(b)) => (b - a) as f64 / 1e6,
+                _ => 0.0,
+            };
+            if let Some(start) = start_us
+                && (auto.is_some() || !markers.is_empty())
+            {
+                let json = sidecar_json(game.as_deref().unwrap_or("Desktop"), start, dur, &markers);
+                if let Err(e) = std::fs::write(path.with_extension("json"), json) {
+                    tracing::warn!("writing sidecar failed: {e}");
+                }
+            }
+            let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
+            let mib = size as f64 / 1048576.0;
+            tracing::info!(
+                "saved {} ({dur:.1} s, {mib:.1} MiB, {} marker(s)) in {:.0} ms",
+                path.display(),
+                markers.len(),
+                t0.elapsed().as_secs_f64() * 1000.0
+            );
+            let _ = events.send(SaveEvent::Done {
+                game,
+                auto,
+                secs: dur,
+                mib,
+            });
+            if let Some(max) = cleanup_max {
+                run_cleanup(dir, max);
+            }
+        }
+        Err(e) => {
+            tracing::error!("saving clip failed: {e:#}");
+            let _ = events.send(SaveEvent::Failed("Could not write the clip".into()));
+        }
+    }
+}
+
+/// Hotkey save: last `buffer_seconds`, with any game markers inside the clip. False if nothing was queued.
 fn trigger_save(
     buffer: &Arc<ReplayBuffer>,
     cfg: &Config,
-    saving: &Arc<AtomicBool>,
+    worker: &SaveWorker,
+    policy: &ClipPolicy,
     game: Option<String>,
     events: &Sender<SaveEvent>,
 ) -> bool {
-    if saving.swap(true, Ordering::AcqRel) {
+    if worker.busy() {
         tracing::info!("save already in progress, ignoring hotkey");
         return false;
     }
     let Some(mut clip) = buffer.snapshot(Duration::from_secs(u64::from(cfg.buffer_seconds))) else {
         tracing::warn!("nothing to save yet (no keyframe buffered)");
-        saving.store(false, Ordering::Release);
         let _ = events.send(SaveEvent::Failed("Nothing buffered yet".into()));
         sys::wake_main();
         return false;
     };
     trim_to_common_end(&mut clip);
-    let dir = cfg.resolved_clips_dir();
-    let cleanup_max = cfg
-        .storage
-        .cleanup_enabled
-        .then(|| u64::from(cfg.storage.cleanup_max_gb) << 30);
-    let saving = saving.clone();
-    let events = events.clone();
-    std::thread::spawn(move || {
-        let t0 = Instant::now();
-        let tag = game
-            .as_deref()
-            .map_or_else(|| "Desktop".to_string(), game::file_safe);
-        let path = dir.join(format!("Streak_{tag}_{}.mp4", sys::local_timestamp()));
-        let result = std::fs::create_dir_all(&dir)
-            .with_context(|| format!("creating {}", dir.display()))
-            .and_then(|()| {
-                streak_encode::mux::write_mp4(&path, &clip.streams, &clip.packets)
-                    .context("write_mp4")
-            });
-        match result {
-            Ok(()) => {
-                let dur = match (clip.packets.first(), clip.packets.last()) {
-                    (Some(a), Some(b)) => (b.ts_us - a.ts_us) as f64 / 1e6,
-                    _ => 0.0,
-                };
-                let size = std::fs::metadata(&path).map(|m| m.len()).unwrap_or(0);
-                let mib = size as f64 / 1048576.0;
-                tracing::info!(
-                    "saved {} ({dur:.1} s, {mib:.1} MiB) in {:.0} ms",
-                    path.display(),
-                    t0.elapsed().as_secs_f64() * 1000.0
-                );
-                let _ = events.send(SaveEvent::Done {
-                    game,
-                    secs: dur,
-                    mib,
-                });
-                if let Some(max) = cleanup_max {
-                    run_cleanup(&dir, max);
-                }
-            }
-            Err(e) => {
-                tracing::error!("saving clip failed: {e:#}");
-                let _ = events.send(SaveEvent::Failed("Could not write the clip".into()));
-            }
-        }
-        saving.store(false, Ordering::Release);
-        sys::wake_main();
+    let markers = clip_markers(&clip, policy);
+    worker.submit(Job {
+        clip,
+        game,
+        auto: None,
+        markers,
     });
     true
+}
+
+fn clip_markers(clip: &ClipData, policy: &ClipPolicy) -> Vec<Marker> {
+    match (
+        clip_start_us(clip),
+        clip.packets.iter().map(|p| p.ts_us).max(),
+    ) {
+        (Some(a), Some(b)) => policy.markers_in(a, b),
+        _ => Vec::new(),
+    }
+}
+
+/// Queues an auto clip for a finished policy request.
+fn queue_auto_clip(buffer: &ReplayBuffer, worker: &SaveWorker, policy: &ClipPolicy, ac: &AutoClip) {
+    let Some(mut clip) = buffer.snapshot_range(ac.start_us, ac.end_us) else {
+        tracing::warn!("auto clip: nothing buffered for the requested range");
+        return;
+    };
+    trim_to_common_end(&mut clip);
+    let markers = clip_markers(&clip, policy);
+    let summary = summarize(&markers);
+    tracing::info!("auto clip: {summary}, {} marker(s)", markers.len());
+    worker.submit(Job {
+        clip,
+        game: Some("CS2".into()),
+        auto: Some(summary),
+        markers,
+    });
+}
+
+/// Writes the CS2 GSI cfg (once a token exists) and starts the listener. Returns `None` when CS2 isn't set up.
+fn start_cs2(
+    cfg: &mut Config,
+    config_path: &std::path::Path,
+    tx: Sender<GameEvent>,
+) -> Option<(Cs2Integration, bool)> {
+    let dir = match streak_games::find_cfg_dir() {
+        Ok(d) => d,
+        Err(e) => {
+            tracing::info!("CS2 not found, auto clips off: {e:#}");
+            return None;
+        }
+    };
+    let mut changed = false;
+    if cfg.games.gsi.token.is_none() {
+        cfg.games.gsi.token = Some(streak_games::gen_token());
+        changed = true;
+    }
+    let token = cfg.games.gsi.token.clone().unwrap_or_default();
+    let port = streak_games::pick_port(&dir, cfg.games.gsi.port);
+    if port != cfg.games.gsi.port {
+        cfg.games.gsi.port = port;
+        changed = true;
+    }
+    if changed && let Err(e) = cfg.save_to(config_path) {
+        tracing::warn!("saving config failed: {e:#}");
+    }
+    let wrote = match streak_games::install_cfg(port, &token) {
+        Ok(w) => w,
+        Err(e) => {
+            tracing::warn!("installing CS2 cfg failed: {e:#}");
+            false
+        }
+    };
+    let restart_needed = wrote && streak_games::is_cs2_running();
+    match Cs2Integration::start(port, token, move |e| {
+        let _ = tx.send(e);
+    }) {
+        Ok(i) => {
+            tracing::info!("CS2 integration listening on 127.0.0.1:{port}");
+            Some((i, restart_needed))
+        }
+        Err(e) => {
+            tracing::warn!("CS2 integration failed: {e:#}");
+            None
+        }
+    }
+}
+
+/// Debug: `STREAK_DEBUG_FAKE_EVENTS="kill@12,headshot@14"` -> (seconds after start, kind).
+fn parse_fake_events(s: &str) -> Vec<(Duration, EventKind)> {
+    s.split(',')
+        .filter_map(|item| {
+            let (k, t) = item.trim().split_once('@')?;
+            let kind = match k {
+                "kill" => EventKind::Kill,
+                "headshot" => EventKind::Headshot,
+                "ace" => EventKind::Ace,
+                "death" => EventKind::Death,
+                _ => EventKind::Multikill(k.strip_prefix("multikill")?.parse().ok()?),
+            };
+            Some((Duration::from_secs_f64(t.parse().ok()?), kind))
+        })
+        .collect()
 }
 
 /// Removes the oldest non-favourite clips beyond the budget (to the Recycle Bin) and logs the result.
@@ -464,11 +706,26 @@ fn main() -> Result<()> {
         .map(Duration::from_secs_f64);
     let mut debug_second_at: Option<Instant> = None;
 
-    let saving = Arc::new(AtomicBool::new(false));
     let mut stats = StatsReporter::new();
     let mut sup = Supervisor::new(None);
     let mut asup = Supervisor::new(apipe.is_none().then(|| Instant::now() + RETRY_DELAY));
 
+    let (game_tx, game_rx) = channel::<GameEvent>();
+    let mut policy = ClipPolicy::new(cfg.games.cs2.clone(), cfg.buffer_seconds);
+    let fake_events = std::env::var("STREAK_DEBUG_FAKE_EVENTS")
+        .map(|s| parse_fake_events(&s))
+        .unwrap_or_default();
+    let fake_start = Instant::now();
+    let mut fake_next = 0usize;
+    let mut cs2 = None;
+    let mut cs2_restart = false;
+    if cfg.games.cs2.enabled
+        && fake_events.is_empty()
+        && let Some((i, restart)) = start_cs2(&mut cfg, &config_path, game_tx.clone())
+    {
+        cs2 = Some(i);
+        cs2_restart = restart;
+    }
     let hk_label = hotkey::hotkey_label(&cfg.hotkey_save);
     let res_label = |size: Option<(u32, u32)>| {
         size.map_or_else(String::new, |(_, h)| format!(" · {h}p{}", cfg.fps))
@@ -498,6 +755,17 @@ fn main() -> Result<()> {
     };
     let toasts = toast::ToastHost::spawn();
     let (ev_tx, ev_rx) = channel::<SaveEvent>();
+    let worker = SaveWorker::spawn(&cfg, &ev_tx);
+    if cs2_restart && cfg.general.toast {
+        toasts.show(
+            toast::Toast {
+                kind: toast::Kind::Info,
+                title: "CS2 integration installed".into(),
+                subtitle: "Restart CS2 to enable auto clips".into(),
+            },
+            &monitor_name,
+        );
+    }
     let mut detector = game::GameDetector::default();
     let mut paused = false;
     let mut last_status = Instant::now() - Duration::from_secs(10);
@@ -548,6 +816,20 @@ fn main() -> Result<()> {
                 tracing::info!("hotkey pressed");
                 want_save = true;
             }
+        }
+        while let Ok(e) = game_rx.try_recv() {
+            policy.on_event(e.kind, e.ts_us);
+        }
+        while fake_events
+            .get(fake_next)
+            .is_some_and(|(t, _)| fake_start.elapsed() >= *t)
+        {
+            tracing::info!("debug fake event {:?}", fake_events[fake_next].1);
+            policy.on_event(fake_events[fake_next].1, streak_games::now_us());
+            fake_next += 1;
+        }
+        if let Some(ac) = policy.poll(streak_games::now_us()) {
+            queue_auto_clip(&buffer, &worker, &policy, &ac);
         }
         if debug_pending.is_some_and(|t| Instant::now() >= t) {
             debug_pending = None;
@@ -607,7 +889,7 @@ fn main() -> Result<()> {
             }
         }
         if want_save
-            && trigger_save(&buffer, &cfg, &saving, detector.name(), &ev_tx)
+            && trigger_save(&buffer, &cfg, &worker, &policy, detector.name(), &ev_tx)
             && let Some(t) = &mut tray
         {
             t.set_state(tray::TrayState::Saving);
@@ -622,7 +904,12 @@ fn main() -> Result<()> {
                 });
             }
             match ev {
-                SaveEvent::Done { game, secs, mib } => {
+                SaveEvent::Done {
+                    game,
+                    auto,
+                    secs,
+                    mib,
+                } => {
                     if cfg.general.save_sound {
                         sound::play_save();
                     }
@@ -630,10 +917,16 @@ fn main() -> Result<()> {
                         toasts.show(
                             toast::Toast {
                                 kind: toast::Kind::Saved,
-                                title: "Clip saved".into(),
+                                title: if auto.is_some() {
+                                    "Auto clip"
+                                } else {
+                                    "Clip saved"
+                                }
+                                .into(),
                                 subtitle: format!(
-                                    "{} · {} · {:.0} MB",
+                                    "{} · {}{} · {:.0} MB",
                                     game.unwrap_or_else(|| "Desktop".into()),
+                                    auto.map(|a| format!("{a} · ")).unwrap_or_default(),
                                     fmt_mmss(secs),
                                     mib
                                 ),
@@ -728,6 +1021,9 @@ fn main() -> Result<()> {
     tracing::info!("shutting down");
     drop(tray);
     drop(manager);
+    if let Some(mut i) = cs2.take() {
+        i.stop();
+    }
     if let Some(a) = apipe.take() {
         match a.shutdown() {
             Ok(()) => tracing::info!("audio stopped"),
@@ -741,7 +1037,7 @@ fn main() -> Result<()> {
         }
     }
     let t = Instant::now();
-    while saving.load(Ordering::Acquire) && t.elapsed() < Duration::from_secs(15) {
+    while worker.busy() && t.elapsed() < Duration::from_secs(15) {
         std::thread::sleep(Duration::from_millis(100));
     }
     buffer.shutdown();

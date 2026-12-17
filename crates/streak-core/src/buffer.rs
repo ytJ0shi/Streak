@@ -545,9 +545,24 @@ impl ReplayBuffer {
     /// if there is not enough history. Returns `None` if no keyframe has been buffered
     /// (or the disk ring could not be read). Disk payloads are read on the calling thread.
     pub fn snapshot(&self, last: Duration) -> Option<ClipData> {
+        self.snapshot_inner(None, None, last)
+    }
+
+    /// Like [`snapshot`](Self::snapshot) but for the time range `[start_us, end_us]`: starts at the latest
+    /// keyframe at or before `start_us` (or the oldest one) and drops packets after `end_us`.
+    pub fn snapshot_range(&self, start_us: i64, end_us: i64) -> Option<ClipData> {
+        self.snapshot_inner(Some(start_us), Some(end_us), Duration::ZERO)
+    }
+
+    fn snapshot_inner(
+        &self,
+        start_us: Option<i64>,
+        end_us: Option<i64>,
+        last: Duration,
+    ) -> Option<ClipData> {
         let mut g = self.lock();
         let first = g.keyframes.front()?;
-        let target = g.newest_ts_us.saturating_sub(duration_us(last));
+        let target = start_us.unwrap_or_else(|| g.newest_ts_us.saturating_sub(duration_us(last)));
         let idx = g.keyframes.partition_point(|k| k.ts_us <= target);
         let kf = if idx == 0 {
             *first
@@ -558,7 +573,11 @@ impl ReplayBuffer {
         let mut reads: Vec<(usize, u64, usize)> = Vec::new();
         // Not skipped by sequence number: audio of the keyframe's instant is usually pushed before the
         // video keyframe itself (encoder latency), so select purely by timestamp.
-        for e in g.entries.iter().filter(|p| p.ts_us >= kf.ts_us) {
+        for e in g
+            .entries
+            .iter()
+            .filter(|p| p.ts_us >= kf.ts_us && end_us.is_none_or(|end| p.ts_us <= end))
+        {
             let data = match &e.payload {
                 Payload::Ram(b) | Payload::Queued(b) => b.clone(),
                 Payload::Disk(off) => {
@@ -826,6 +845,20 @@ mod tests {
         assert_eq!(s.packets[0].ts_us, 0);
         assert_eq!(s.packets.len(), 600);
         assert_eq!(s.streams.len(), 2);
+    }
+
+    #[test]
+    fn snapshot_range_bounds() {
+        let b = video_buf(600, usize::MAX);
+        fill_video(&b, 600, 20, 10); // keyframes every 2 s
+        let s = b.snapshot_range(21_000_000, 30_000_000).unwrap();
+        assert_eq!(s.packets[0].ts_us, 20_000_000);
+        assert!(s.packets[0].keyframe);
+        assert_eq!(s.packets.last().unwrap().ts_us, 30_000_000);
+        // before the oldest keyframe -> oldest keyframe
+        let s = b.snapshot_range(-5_000_000, 1_000_000).unwrap();
+        assert_eq!(s.packets[0].ts_us, 0);
+        assert_eq!(s.packets.last().unwrap().ts_us, 1_000_000);
     }
 
     #[test]
