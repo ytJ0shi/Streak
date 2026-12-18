@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicBool, Ordering::Relaxed};
 use std::thread::JoinHandle;
 use std::time::{Duration, Instant};
 use streak_core::audio::Track;
+use streak_core::config::MicChannel;
 use wasapi::{
     AudioClient, Device, DeviceEnumerator, Direction, SampleType, StreamMode, WaveFormat,
     initialize_mta,
@@ -18,7 +19,11 @@ pub(crate) enum SourceKind {
     /// INCLUDE capture of a process tree.
     Process { pid: u32 },
     /// Capture device by friendly name, or the default capture device.
-    Mic { device: Option<String> },
+    Mic {
+        device: Option<String>,
+        channel: MicChannel,
+        gain_db: f32,
+    },
 }
 
 pub(crate) struct SourceHandle {
@@ -107,7 +112,7 @@ fn run(kind: &SourceKind, track: Track, shared: &Shared, stop: &AtomicBool) -> R
             AudioClient::new_application_loopback_client(*pid, true)?,
             2usize,
         ),
-        SourceKind::Mic { device } => {
+        SourceKind::Mic { device, .. } => {
             let en = DeviceEnumerator::new()?;
             let dev = match device {
                 Some(n) => find_capture_device(&en, n)?,
@@ -152,6 +157,13 @@ fn run(kind: &SourceKind, track: Track, shared: &Shared, stop: &AtomicBool) -> R
     let mut buf = vec![0u8; block * SR as usize / 2];
     let mut stereo: Vec<f32> = Vec::with_capacity(SR as usize / 10);
     let mut last_watch = Instant::now();
+    let (mic_channel, mic_gain) = match kind {
+        SourceKind::Mic {
+            channel, gain_db, ..
+        } => (*channel, 10f32.powf(*gain_db / 20.0)),
+        SourceKind::Process { .. } => (MicChannel::Mix, 1.0),
+    };
+    let mut pick = MicPicker::new();
     while !stop.load(Relaxed) {
         let _ = ev.wait_for_event(50); // timeouts are normal for silent process streams
         if let Some((en, id)) = &watch
@@ -184,13 +196,18 @@ fn run(kind: &SourceKind, track: Track, shared: &Shared, stop: &AtomicBool) -> R
                 if channels == 2 {
                     let r = f32::from_le_bytes([fr[4], fr[5], fr[6], fr[7]]);
                     if mic {
-                        let m = (l + r) * 0.5;
+                        let m = (pick.sample(mic_channel, l, r) * mic_gain).clamp(-1.0, 1.0);
                         stereo.extend([m, m]);
                     } else {
                         stereo.extend([l, r]);
                     }
                 } else {
-                    stereo.extend([l, l]);
+                    let m = if mic {
+                        (l * mic_gain).clamp(-1.0, 1.0)
+                    } else {
+                        l
+                    };
+                    stereo.extend([m, m]);
                 }
             }
             let ts_pos = shared.frame_of_qpc_100ns(info.timestamp);
@@ -228,4 +245,62 @@ fn run(kind: &SourceKind, track: Track, shared: &Shared, stop: &AtomicBool) -> R
     }
     let _ = client.stop_stream();
     Ok(())
+}
+
+/// Chooses the active channel of a stereo microphone device (an audio interface with the mic on
+/// input 1 delivers silence on the right channel; averaging would cost 6 dB).
+struct MicPicker {
+    el: f32,
+    er: f32,
+}
+
+impl MicPicker {
+    /// Smoothing per sample at 48 kHz: time constant about 2 s.
+    const ALPHA: f32 = 1.0 / (2.0 * 48_000.0);
+    /// Energy ratio (power, 12 dB) above which one channel counts as the only active one.
+    const DOMINANCE: f32 = 16.0;
+
+    fn new() -> Self {
+        Self { el: 0.0, er: 0.0 }
+    }
+
+    fn sample(&mut self, mode: MicChannel, l: f32, r: f32) -> f32 {
+        self.el += (l * l - self.el) * Self::ALPHA;
+        self.er += (r * r - self.er) * Self::ALPHA;
+        match mode {
+            MicChannel::Left => l,
+            MicChannel::Right => r,
+            MicChannel::Mix => (l + r) * 0.5,
+            MicChannel::Auto => {
+                if self.el > self.er * Self::DOMINANCE {
+                    l
+                } else if self.er > self.el * Self::DOMINANCE {
+                    r
+                } else {
+                    (l + r) * 0.5
+                }
+            }
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn auto_follows_the_active_channel() {
+        let mut p = MicPicker::new();
+        let mut last = 0.0;
+        for i in 0..48_000 {
+            let l = if i % 2 == 0 { 0.1 } else { -0.1 };
+            last = p.sample(MicChannel::Auto, l, 0.0);
+        }
+        assert!(
+            (last.abs() - 0.1).abs() < 1e-6,
+            "left kept at full level, got {last}"
+        );
+        assert_eq!(p.sample(MicChannel::Mix, 0.2, 0.0), 0.1);
+        assert_eq!(p.sample(MicChannel::Right, 0.2, 0.4), 0.4);
+    }
 }

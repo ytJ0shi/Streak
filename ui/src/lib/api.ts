@@ -7,8 +7,8 @@ export type Config = {
   codec: "Hevc" | "H264" | "Av1"; quality: "Tiny" | "Low" | "Medium" | "High" | "Max" | "Custom";
   custom_bitrate_kbps: number; monitor: number; capture_cursor: boolean; hotkey_save: string;
   clips_dir: string | null; ram_limit_mb: number; min_free_ram_mb: number;
-  audio: { game_apps: string[]; discord_apps: string[]; music_apps: string[]; mic_enabled: boolean; mic_device: string | null; bitrate_kbps: number };
-  general: { autostart: boolean; save_sound: boolean; toast: boolean };
+  audio: { game_apps: string[]; discord_apps: string[]; music_apps: string[]; mic_enabled: boolean; mic_device: string | null; bitrate_kbps: number; mic_channel?: "auto" | "left" | "right" | "mix"; mic_gain_db?: number };
+  general: { autostart: boolean; save_sound: boolean; toast: boolean; auto_clip_sound?: boolean; auto_clip_toast?: boolean };
   storage: { buffer_dir: string | null; cleanup_enabled: boolean; cleanup_max_gb: number };
   games: {
     cs2: { enabled: boolean; kill: EventAction; headshot: EventAction; multikill: EventAction; ace: EventAction; death: EventAction; pre_seconds: number; post_seconds: number; merge_seconds: number };
@@ -35,6 +35,7 @@ export const saveConfig = (config: Config) => invoke<{ config: Config; reloaded:
 export const estimate = (config: Config, nativeW: number, nativeH: number) =>
   invoke<Estimate>("estimate", { config, nativeW, nativeH });
 export const listMonitors = () => invoke<Monitor[]>("list_monitors");
+export const monitorThumbnail = (index: number) => invoke<string>("monitor_thumbnail", { index });
 export const listRunningApps = () => invoke<string[]>("list_running_apps");
 export const startRecorder = () => invoke<void>("start_recorder");
 export const getUiSettings = () => invoke<UiSettings>("get_ui_settings");

@@ -2,12 +2,29 @@
   import Card from "../lib/Card.svelte";
   import Head from "../lib/Head.svelte";
   import Toggle from "../lib/Toggle.svelte";
+  import { onMount } from "svelte";
   import { st } from "../lib/state.svelte";
+  import { monitorThumbnail } from "../lib/api";
   const cfg = $derived(st.cfg!);
   const PRESETS = ["Tiny", "Low", "Medium", "High", "Max"] as const;
   const qi = $derived(Math.max(0, PRESETS.indexOf(cfg.quality as (typeof PRESETS)[number])));
   const nativeH = $derived((st.monitors.find((m) => m.index === cfg.monitor) ?? st.monitors[0])?.height ?? 1080);
   const gb = (mb: number) => (mb >= 1024 ? `${(mb / 1024).toFixed(1)} GB` : `${Math.round(mb)} MB`);
+  let thumbs = $state<Record<number, string>>({});
+  async function refreshThumbs() {
+    if (document.hidden) return;
+    for (const m of st.monitors) {
+      try { thumbs[m.index] = await monitorThumbnail(m.index); } catch { /* keep old */ }
+    }
+  }
+  onMount(() => {
+    refreshThumbs();
+    const t = setInterval(refreshThumbs, 5000);
+    const vis = () => !document.hidden && refreshThumbs();
+    document.addEventListener("visibilitychange", vis);
+    return () => { clearInterval(t); document.removeEventListener("visibilitychange", vis); };
+  });
+  $effect(() => { if (st.monitors.length && !Object.keys(thumbs).length) refreshThumbs(); });
   const CODECS: [string, string, string][] = [
     ["Hevc", "HEVC (H.265)", "Best quality per MB · hardware encoded"],
     ["H264", "H.264", "Plays everywhere · larger files"],
@@ -22,7 +39,7 @@
       {@const land = m.width >= m.height}
       <button class="mon {cfg.monitor === m.index ? 'on' : ''}" style="width:{land ? 154 : 120}px" onclick={() => (cfg.monitor = m.index)}>
         <div class="scr" style="width:{land ? 154 : 52}px;height:88px;margin:0 auto">
-          <div style="position:absolute;inset:0;background:linear-gradient(135deg,#27305e,#6aa6e8);opacity:.85"></div><span class="n">{m.index + 1}</span>
+          {#if thumbs[m.index]}<img src={thumbs[m.index]} alt="" draggable="false" style="position:absolute;inset:0;width:100%;height:100%;object-fit:cover" />{:else}<div style="position:absolute;inset:0;background:linear-gradient(135deg,#27305e,#6aa6e8);opacity:.85"></div>{/if}<span class="n">{m.index + 1}</span>
         </div><div class="stand"></div>
         <div style="font-size:12px;font-weight:600;margin-top:6px">Monitor {m.index + 1}{m.primary ? " · Primary" : ""}</div>
         <div class="sub num" style="font-size:11px">{m.width}×{m.height}{m.refresh_hz ? ` · ${m.refresh_hz} Hz` : ""}</div>

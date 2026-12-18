@@ -3,7 +3,7 @@
   import Icon from "./Icon.svelte";
   import { thumbnail, type Clip } from "./api";
 
-  let { c, ontoggle, ondelete, oncontext, onopen }: { c: Clip; ontoggle: () => void; ondelete: () => void; oncontext: (e: MouseEvent) => void; onopen: () => void } = $props();
+  let { c, ontoggle, ondelete, oncontext, onopen, selecting = false, selected = false, onclick }: { selecting?: boolean; selected?: boolean; onclick?: (e: MouseEvent) => void; c: Clip; ontoggle: () => void; ondelete: () => void; oncontext: (e: MouseEvent) => void; onopen: () => void } = $props();
 
   let el = $state<HTMLElement | null>(null);
   let thumb = $state("");
@@ -44,16 +44,18 @@
   function leave() { clearTimeout(timer); preview = false; }
   function key(e: KeyboardEvent) {
     if (e.key === "Enter") { e.preventDefault(); onopen(); }
-    else if (e.key === "Delete") { e.preventDefault(); ondelete(); }
+    else if (e.key === "Delete") { e.preventDefault(); e.stopPropagation(); ondelete(); }
+    else if (e.key === " " && onclick) { e.preventDefault(); onclick(new MouseEvent("click", { ctrlKey: true })); }
     else if (e.key === "ContextMenu") { oncontext(new MouseEvent("contextmenu", { clientX: el!.getBoundingClientRect().left + 20, clientY: el!.getBoundingClientRect().top + 20 })); }
   }
 </script>
 
-<div class="clip" bind:this={el} role="button" tabindex="0" onmouseenter={enter} onmouseleave={leave} oncontextmenu={oncontext} onkeydown={key} ondblclick={onopen}>
+<div class="clip" class:sel={selected} class:selmode={selecting} bind:this={el} {onclick} role="button" tabindex="0" onmouseenter={enter} onmouseleave={leave} oncontextmenu={oncontext} onkeydown={key} ondblclick={() => !selecting && onopen()}>
   <div class="thumb">
     {#if thumb}<img class="art" src={thumb} alt="" style="object-fit:cover" draggable="false" />{:else}<div class="skel art"></div>{/if}
     {#if preview}<!-- svelte-ignore a11y_media_has_caption --><video class="art" src={convertFileSrc(c.path)} muted autoplay loop playsinline style="object-fit:cover"></video>{/if}
     <div class="shade"></div>
+    <span class="ck" class:on={selected} class:vis={selecting} aria-hidden="true">{#if selected}<Icon n="check" size={13} />{/if}</span>
     <span class="gi">{abbr}</span>
     <button class="fav {c.favorite ? 'on' : ''}" title="Favorite" onclick={(e) => { e.stopPropagation(); ontoggle(); }} style="border:0"><Icon n="star" size={14} /></button>
     <div class="evs">
@@ -77,4 +79,9 @@
   .clip:focus-visible { outline: 0; box-shadow: var(--glow-focus); border-color: var(--accent-line); }
   .clip :global(.thumb video.art) { position: absolute; inset: 0; }
   .clip:focus-visible :global(.fav) { opacity: 1; }
+  .ck { position: absolute; left: 8px; top: 8px; z-index: 3; width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; border: 1.5px solid rgba(255,255,255,.7); background: rgba(10,12,18,.55); color: var(--accent-ink); opacity: 0; transition: opacity var(--dur-2); }
+  .ck.vis, .clip:hover .ck { opacity: 1; }
+  .ck.on { background: var(--accent-grad); border-color: transparent; }
+  .clip.sel { border-color: var(--accent-line); box-shadow: 0 0 0 2px var(--accent-tint), 0 0 18px -4px var(--accent-glow); }
+  .clip.selmode :global(.gi) { left: 36px; }
 </style>

@@ -59,6 +59,10 @@ pub fn current() -> Option<String> {
 
 /// Writes or removes the Run entry. Only changes the registry when it differs.
 pub fn set(enabled: bool) -> Result<()> {
+    // Side-by-side test runs must not touch the user's real Run value.
+    if std::env::var_os("STREAK_DEBUG_MULTI").is_some() {
+        return Ok(());
+    }
     let cur = current();
     if enabled {
         let cmd = command()?;

@@ -358,7 +358,11 @@ unsafe fn start(hwnd: HWND, toast: &Toast, monitor: &str) {
         SetWindowLongPtrW(
             hwnd,
             GWL_EXSTYLE,
-            if toast.open.is_some() { ex & !tr } else { ex | tr },
+            if toast.open.is_some() {
+                ex & !tr
+            } else {
+                ex | tr
+            },
         );
         tick(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
@@ -532,10 +536,7 @@ unsafe fn render(toast: &Toast, scale: f32) -> Option<(HDC, HBITMAP, SIZE)> {
         };
         let mut tb: *mut GpLineGradient = std::ptr::null_mut();
         GdipCreateLineBrushI(
-            &Point {
-                X: 0,
-                Y: ty as i32,
-            },
+            &Point { X: 0, Y: ty as i32 },
             &Point {
                 X: 0,
                 Y: (ty + tw) as i32,

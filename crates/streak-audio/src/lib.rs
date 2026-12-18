@@ -5,7 +5,7 @@
 //!   executables, re-resolved every ~2 s; several roots per track are summed.
 //! * System ("Rest"): one INCLUDE capture per top-most audio-session process not covered by a mapped
 //!   track, driven by session notifications plus a cheap periodic rescan.
-//! * Mic: default or named capture device, averaged to mono and centred (L = R).
+//! * Mic: default or named capture device, mono and centred (L = R): the active channel (`mic_channel`), else the average, times `mic_gain_db`.
 //! * Master: sum of all five with a soft limiter above 0.9.
 //!
 //! Every track is gap-free: silence fills gaps, and per-source drift is held within a few ms by
