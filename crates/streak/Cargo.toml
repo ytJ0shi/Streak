@@ -9,6 +9,7 @@ build = "build.rs"
 [dependencies]
 anyhow.workspace = true
 tracing.workspace = true
+serde_json = "1"
 streak-core = { path = "../streak-core" }
 streak-capture = { path = "../streak-capture" }
 streak-encode = { path = "../streak-encode" }
@@ -22,7 +23,7 @@ windows = { version = "0.62", features = [
   "Win32_System_SystemInformation", "Win32_UI_WindowsAndMessaging", "Win32_System_Diagnostics_Debug",
   "Win32_System_Diagnostics_ToolHelp", "Win32_System_Registry", "Win32_Graphics_Gdi", "Win32_Graphics_GdiPlus",
   "Win32_UI_HiDpi", "Win32_UI_Shell", "Win32_Media_Audio", "Win32_System_LibraryLoader", "Win32_Security",
-  "Win32_System_Memory",
+  "Win32_System_Memory", "Win32_System_Pipes", "Win32_Storage_FileSystem", "Win32_Security_Authorization",
 ] }
 tray-icon = { version = "0.28", default-features = false }
 

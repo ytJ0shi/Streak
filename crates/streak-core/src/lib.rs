@@ -5,6 +5,7 @@ pub mod buffer;
 pub mod cleanup;
 pub mod clip_policy;
 pub mod config;
+pub mod ipc;
 pub mod packet;
 pub mod storage;
 pub mod sysinfo;

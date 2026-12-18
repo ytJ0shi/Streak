@@ -1,0 +1,49 @@
+/* App-level overrides on top of design/ui-kit, plus page-local styles taken from the settings mockups. */
+html,body,#app{margin:0;height:100%;overflow:hidden;background:transparent}
+body{color:var(--t1)}
+.win{width:100vw;height:100vh}
+.win.fx-none{background:var(--wallpaper)}
+.win.fx-mica,.win.fx-acrylic{background:transparent}
+.win.fx-mica .mica,.win.fx-acrylic .mica{backdrop-filter:none;-webkit-backdrop-filter:none}
+.tb{-webkit-app-region:no-drag}
+.tb .wc button{height:100%}
+.sprite{position:absolute;width:0;height:0;overflow:hidden}
+
+/* Liquid glass: SVG displacement of the backdrop (filter #lg) before the blur. Plain blur when disabled. */
+:root{--glass-blur:url(#lg) blur(20px) saturate(165%);--glass-blur-strong:url(#lg) blur(34px) saturate(185%)}
+html.no-lg{--glass-blur:blur(24px) saturate(165%);--glass-blur-strong:blur(40px) saturate(185%)}
+@media (prefers-reduced-motion:reduce){:root{--glass-blur:blur(24px) saturate(165%);--glass-blur-strong:blur(40px) saturate(185%)}}
+
+.layout{top:40px}
+.page{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;display:flex;flex-direction:column;gap:12px;padding:2px 4px 16px 0}
+.page::-webkit-scrollbar{width:8px}
+.page::-webkit-scrollbar-thumb{background:var(--s3);border-radius:4px}
+.glass.md.card{padding:16px 18px}
+.card-h{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px}
+.grid2{display:flex;gap:12px;align-items:stretch}
+.grid2>*{flex:1;min-width:0}
+.stat{flex:1;padding:10px 12px}
+.stat .v{font-size:18px;font-weight:700;margin-top:3px;font-variant-numeric:tabular-nums}
+.stat .v small{font-size:12px;font-weight:500;color:var(--t3)}
+.strip{display:flex;align-items:center;gap:14px;padding:8px 14px;min-height:48px}
+.strip .m{display:flex;flex-direction:column;line-height:1.25}
+.strip .m b{font-size:12.5px;font-weight:600;font-variant-numeric:tabular-nums}
+.strip .m span{font-size:11px;color:var(--t3)}
+.strip .sp{flex:1}
+.opt{display:flex;align-items:center;gap:12px;padding:10px 12px;border-radius:12px;border:1px solid var(--line-1);background:var(--s1);cursor:default;transition:background var(--dur-2),border-color var(--dur-2)}.opt:hover{background:var(--s2)}.opt.on{background:var(--accent-tint);border-color:var(--accent-line);box-shadow:inset 0 0 14px -6px var(--accent-glow)}.opt .rd{width:16px;height:16px;border-radius:50%;border:1.5px solid var(--line-hi);display:grid;place-items:center;flex:none}.opt.on .rd{border-color:transparent;background:var(--accent-grad)}.opt.on .rd::after{content:"";width:6px;height:6px;border-radius:50%;background:var(--accent-ink)}.opt b{display:block;font-size:13px;font-weight:600}.opt .s{display:block;font-size:11.5px;color:var(--t3);margin-top:1px}
+.mon{position:relative;text-align:center;cursor:default;background:none;border:0;padding:0}.mon .scr{position:relative;border-radius:9px;border:2px solid var(--line-hi);overflow:hidden;background:#0a0b12;transition:border-color var(--dur-2),box-shadow var(--dur-3)}.mon:hover .scr{border-color:rgba(255,255,255,.5)}.mon.on .scr{border-color:var(--accent-a);box-shadow:0 0 0 3px var(--accent-tint),0 0 22px -2px var(--accent-glow)}.mon .stand{width:34px;height:5px;margin:3px auto 0;border-radius:3px;background:var(--line-2)}.mon .n{position:absolute;left:7px;top:5px;font-size:11px;font-weight:700;background:rgba(8,9,15,.7);padding:1px 6px;border-radius:5px}
+.step{display:inline-flex;align-items:center;gap:0;height:28px;border-radius:9px;background:rgba(0,0,0,.25);border:1px solid var(--line-2);vertical-align:middle;margin:0 3px}.step button{width:24px;height:100%;border:0;background:none;color:var(--t2);cursor:default;display:grid;place-items:center}.step button:hover{color:var(--t1);background:var(--s2)}.step span{min-width:50px;text-align:center;font-size:13px;font-weight:600;font-variant-numeric:tabular-nums}
+.appchip{display:inline-flex;align-items:center;gap:6px;height:26px;padding:0 6px 0 4px;border-radius:99px;background:var(--s2);border:1px solid var(--line-1);font-size:12px;font-weight:500}.appchip i{width:18px;height:18px;border-radius:6px;display:grid;place-items:center;font-style:normal;font-size:10px;font-weight:700;color:#fff;background:#5B6478}.appchip button{width:16px;height:16px;border-radius:50%;border:0;background:transparent;color:var(--t3);display:grid;place-items:center;padding:0;cursor:default}.appchip button:hover{background:var(--s3);color:var(--t1)}
+.addchip{display:inline-flex;align-items:center;gap:5px;height:26px;padding:0 10px 0 8px;border-radius:99px;border:1px dashed var(--line-hi);color:var(--t2);font-size:12px;background:none;cursor:default}.addchip:hover{color:var(--t1);background:var(--s1)}
+.tr{display:grid;grid-template-columns:36px 1.1fr 1.9fr 60px;align-items:center;gap:14px;padding:11px 14px;border-top:1px solid var(--line-1)}.tr:first-child{border-top:0}
+.tico{width:34px;height:34px;border-radius:10px;display:grid;place-items:center;background:var(--s2);border:1px solid var(--line-1)}
+.rec-field{display:flex;align-items:center;gap:8px;min-width:300px;height:38px;padding:0 12px;border-radius:11px;background:rgba(0,0,0,.28);border:1px solid var(--accent-line);animation:glowpulse 1.8s var(--ease-in-out) infinite}
+.ticks{display:flex;justify-content:space-between;font-size:11px;color:var(--t3);margin-top:2px;padding:0 2px}
+.dropdown{position:relative;display:inline-block}
+.dropdown .menu{position:absolute;z-index:20;top:30px;left:0;min-width:200px;max-height:240px;overflow:auto;padding:4px;border-radius:12px;background:var(--glass-fill-strong);border:1px solid var(--line-2);box-shadow:var(--sh-3)}
+.dropdown .menu button{display:block;width:100%;text-align:left;padding:6px 10px;border:0;border-radius:8px;background:none;color:var(--t1);font-size:12.5px;cursor:default}
+.dropdown .menu button:hover{background:var(--s3)}
+.savebar{position:sticky;bottom:0;display:flex;align-items:center;gap:10px;padding:10px 14px;border-radius:var(--r-md);justify-content:flex-end}
+.err{color:var(--danger);font-size:12px}
+select.select{appearance:none;-webkit-appearance:none}
+select.select option{background:#171822;color:#F5F6FB}

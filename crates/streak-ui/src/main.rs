@@ -1,0 +1,213 @@
+#![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
+//! Streak UI: Tauri shell. Talks to `streak.exe` over the named pipe; edits the shared config file.
+
+mod ipc_client;
+mod library;
+mod media;
+mod sys;
+
+use serde::{Deserialize, Serialize};
+use std::path::PathBuf;
+use streak_core::config::Config;
+use streak_core::ipc::{Request, Response};
+use tauri::window::{Color, Effect, EffectsBuilder};
+use tauri::{Manager, WebviewWindow};
+
+/// UI-only settings, stored in `%APPDATA%\Streak\ui.json`.
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+#[serde(default)]
+struct UiSettings {
+    /// `"none"` (default), `"mica"` or `"acrylic"`.
+    window_effect: String,
+    /// `"frost"` (default), `"photon"` or `"ember"`.
+    theme: String,
+}
+
+fn sanitize(s: &mut UiSettings) {
+    if !matches!(s.window_effect.as_str(), "mica" | "acrylic") {
+        s.window_effect = "none".into();
+    }
+    if !matches!(s.theme.as_str(), "photon" | "ember") {
+        s.theme = "frost".into();
+    }
+}
+
+fn ui_path() -> Option<PathBuf> {
+    Some(
+        PathBuf::from(std::env::var_os("APPDATA")?)
+            .join("Streak")
+            .join("ui.json"),
+    )
+}
+
+fn load_ui_settings() -> UiSettings {
+    let mut s: UiSettings = ui_path()
+        .and_then(|p| std::fs::read_to_string(p).ok())
+        .and_then(|t| serde_json::from_str(&t).ok())
+        .unwrap_or_default();
+    sanitize(&mut s);
+    s
+}
+
+fn apply_effect(win: &WebviewWindow, name: &str) {
+    let r = match name {
+        "mica" => win.set_effects(EffectsBuilder::new().effect(Effect::Mica).build()),
+        "acrylic" => win.set_effects(
+            EffectsBuilder::new()
+                .effect(Effect::Acrylic)
+                .color(Color(18, 18, 28, 140))
+                .build(),
+        ),
+        _ => win.set_effects(None::<tauri::utils::config::WindowEffectsConfig>),
+    };
+    if let Err(e) = r {
+        eprintln!("window effect {name}: {e}");
+    }
+}
+
+/// Config file in use: `STREAK_CONFIG` or the default path (same rule as `streak.exe`).
+pub(crate) fn config_path() -> Result<PathBuf, String> {
+    match std::env::var_os("STREAK_CONFIG") {
+        Some(p) => Ok(PathBuf::from(p)),
+        None => Config::default_path().map_err(|e| e.to_string()),
+    }
+}
+
+#[tauri::command]
+fn get_ui_settings() -> UiSettings {
+    load_ui_settings()
+}
+
+#[tauri::command]
+fn set_ui_settings(win: WebviewWindow, settings: UiSettings) -> Result<UiSettings, String> {
+    let mut s = settings;
+    sanitize(&mut s);
+    let p = ui_path().ok_or("APPDATA is not set")?;
+    if let Some(d) = p.parent() {
+        std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
+    }
+    std::fs::write(
+        &p,
+        serde_json::to_string_pretty(&s).map_err(|e| e.to_string())?,
+    )
+    .map_err(|e| e.to_string())?;
+    apply_effect(&win, &s.window_effect);
+    Ok(s)
+}
+
+#[tauri::command]
+fn get_config() -> Result<Config, String> {
+    Config::load_or_create_at(&config_path()?).map_err(|e| format!("{e:#}"))
+}
+
+#[derive(Serialize)]
+struct SaveResult {
+    config: Config,
+    /// Whether the running recorder acknowledged the reload.
+    reloaded: bool,
+}
+
+#[tauri::command]
+fn save_config(config: Config) -> Result<SaveResult, String> {
+    let path = config_path()?;
+    let mut config = config;
+    config.validate();
+    config.save_to(&path).map_err(|e| format!("{e:#}"))?;
+    let reloaded = matches!(
+        ipc_client::request(&Request::ReloadConfig),
+        Ok(Response::Ok)
+    );
+    Ok(SaveResult { config, reloaded })
+}
+
+#[tauri::command]
+async fn ipc_request(request: Request) -> Result<Response, String> {
+    tauri::async_runtime::spawn_blocking(move || ipc_client::request(&request))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[derive(Serialize)]
+struct Estimate {
+    video_kbps: u32,
+    total_kbps: u32,
+    mb_per_min: f64,
+    buffer_ram_mb: f64,
+    clip30_mb: f64,
+    out_w: u32,
+    out_h: u32,
+}
+
+/// Bitrate/size estimate for the quality slider. Audio: 6 tracks at the AAC bitrate.
+#[tauri::command]
+fn estimate(config: Config, native_w: u32, native_h: u32) -> Estimate {
+    let (w, h) = config
+        .resolution
+        .target_size(native_w.max(2), native_h.max(2));
+    let video_kbps = config.video_bitrate_kbps(w, h, config.fps);
+    let total_kbps = video_kbps + 6 * config.audio.bitrate_kbps;
+    let mb_per_s = f64::from(total_kbps) / 8000.0;
+    Estimate {
+        video_kbps,
+        total_kbps,
+        mb_per_min: mb_per_s * 60.0,
+        buffer_ram_mb: mb_per_s * f64::from(config.buffer_seconds),
+        clip30_mb: mb_per_s * 30.0,
+        out_w: w,
+        out_h: h,
+    }
+}
+
+#[tauri::command]
+fn list_monitors() -> Vec<sys::Monitor> {
+    sys::monitors()
+}
+
+#[tauri::command]
+fn list_running_apps() -> Vec<String> {
+    sys::running_apps()
+}
+
+#[tauri::command]
+fn start_recorder() -> Result<(), String> {
+    sys::start_recorder()
+}
+
+fn main() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.unminimize();
+                let _ = w.show();
+                let _ = w.set_focus();
+            }
+        }))
+        .plugin(tauri_plugin_dialog::init())
+        .manage(library::Library::default())
+        .setup(|app| {
+            if let Some(w) = app.get_webview_window("main") {
+                apply_effect(&w, &load_ui_settings().window_effect);
+            }
+            Ok(())
+        })
+        .invoke_handler(tauri::generate_handler![
+            get_ui_settings,
+            set_ui_settings,
+            get_config,
+            save_config,
+            ipc_request,
+            estimate,
+            list_monitors,
+            list_running_apps,
+            start_recorder,
+            library::list_clips,
+            library::thumbnail,
+            library::set_favorite,
+            library::delete_clip,
+            library::reveal_clip,
+            library::open_clips_folder,
+            library::storage_usage,
+        ])
+        .run(tauri::generate_context!())
+        .expect("error while running Streak UI");
+}

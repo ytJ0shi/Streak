@@ -1,0 +1,79 @@
+<script lang="ts">
+  import { convertFileSrc } from "@tauri-apps/api/core";
+  import Icon from "./Icon.svelte";
+  import { thumbnail, type Clip } from "./api";
+
+  let { c, ontoggle, ondelete, oncontext }: { c: Clip; ontoggle: () => void; ondelete: () => void; oncontext: (e: MouseEvent) => void } = $props();
+
+  let el = $state<HTMLElement | null>(null);
+  let thumb = $state("");
+  let preview = $state(false);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+
+  // Lazy thumbnail: only when the card scrolls into view.
+  $effect(() => {
+    if (!el || thumb) return;
+    const io = new IntersectionObserver((e) => {
+      if (!e[0].isIntersecting) return;
+      io.disconnect();
+      thumbnail(c.name).then((p) => (thumb = convertFileSrc(p))).catch(() => {});
+    }, { rootMargin: "200px" });
+    io.observe(el);
+    return () => io.disconnect();
+  });
+
+  const counts = $derived.by(() => {
+    const m: Record<string, number> = {};
+    for (const k of c.markers) m[k.kind] = (m[k.kind] ?? 0) + 1;
+    return m;
+  });
+  const BADGES: [string, string][] = [["kill", "kill"], ["headshot", "headshot"], ["multikill", "multikill"], ["ace", "multikill"], ["death", "death"]];
+  const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
+  const mb = (b: number) => (b >= 1073741824 ? `${(b / 1073741824).toFixed(1)} GB` : `${Math.round(b / 1048576)} MB`);
+  function when(ms: number) {
+    const d = new Date(ms), n = new Date();
+    const t = d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit", hour12: false });
+    const day = (x: Date) => new Date(x.getFullYear(), x.getMonth(), x.getDate()).getTime();
+    const diff = Math.round((day(n) - day(d)) / 86400000);
+    if (diff === 0) return `Today ${t}`;
+    if (diff === 1) return `Yesterday ${t}`;
+    return `${d.toLocaleDateString([], { month: "short", day: "numeric" })} ${t}`;
+  }
+  const abbr = $derived(c.game.length <= 4 ? c.game.toUpperCase() : c.game.slice(0, 3).toUpperCase());
+  function enter() { timer = setTimeout(() => (preview = true), 350); }
+  function leave() { clearTimeout(timer); preview = false; }
+  function key(e: KeyboardEvent) {
+    if (e.key === "Delete") { e.preventDefault(); ondelete(); }
+    else if (e.key === "ContextMenu") { oncontext(new MouseEvent("contextmenu", { clientX: el!.getBoundingClientRect().left + 20, clientY: el!.getBoundingClientRect().top + 20 })); }
+  }
+</script>
+
+<div class="clip" bind:this={el} role="button" tabindex="0" onmouseenter={enter} onmouseleave={leave} oncontextmenu={oncontext} onkeydown={key}>
+  <div class="thumb">
+    {#if thumb}<img class="art" src={thumb} alt="" style="object-fit:cover" draggable="false" />{:else}<div class="skel art"></div>{/if}
+    {#if preview}<!-- svelte-ignore a11y_media_has_caption --><video class="art" src={convertFileSrc(c.path)} muted autoplay loop playsinline style="object-fit:cover"></video>{/if}
+    <div class="shade"></div>
+    <span class="gi">{abbr}</span>
+    <button class="fav {c.favorite ? 'on' : ''}" title="Favorite" onclick={(e) => { e.stopPropagation(); ontoggle(); }} style="border:0"><Icon n="star" size={14} /></button>
+    <div class="evs">
+      {#each BADGES as [kind, icon]}
+        {#if counts[kind]}<span class="ev {icon}"><Icon n={icon} size={14} />{kind === "ace" ? "Ace" : counts[kind]}</span>{/if}
+      {/each}
+    </div>
+    <span class="dur">{mmss(c.duration_s)}</span>
+  </div>
+  <div class="meta">
+    <div class="ttl" title={c.name}>{c.game} · {when(c.mtime_ms)}</div>
+    <div class="when">
+      {#if c.auto}<span class="tag"><Icon n="bolt-ring" size={12} />Auto</span>{/if}
+      <span>{mb(c.size)}</span>
+      {#if c.height}<span>· {c.height}p{Math.round(c.fps) || ""}</span>{/if}
+    </div>
+  </div>
+</div>
+
+<style>
+  .clip:focus-visible { outline: 0; box-shadow: var(--glow-focus); border-color: var(--accent-line); }
+  .clip :global(.thumb video.art) { position: absolute; inset: 0; }
+  .clip:focus-visible :global(.fav) { opacity: 1; }
+</style>

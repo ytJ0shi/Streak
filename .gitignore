@@ -6,3 +6,5 @@ dist/
 *.mkv
 *.wav
 /spikes/**/out/
+/crates/streak-ui/gen/
+/ui/dist/

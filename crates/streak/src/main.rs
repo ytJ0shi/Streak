@@ -5,6 +5,7 @@ mod audio;
 mod autostart;
 mod game;
 mod hotkey;
+mod ipc_server;
 mod pipeline;
 mod sound;
 mod sys;
@@ -13,6 +14,7 @@ mod tray;
 
 use anyhow::{Context, Result};
 use audio::{AudioContinuity, AudioPipeline, SharedAudioContinuity};
+use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use pipeline::{Continuity, Pipeline, SharedContinuity, SharedStreams, Streams};
 use std::collections::VecDeque;
@@ -26,6 +28,7 @@ use streak_core::buffer::{ClipData, ReplayBuffer};
 use streak_core::cleanup;
 use streak_core::clip_policy::{AutoClip, ClipPolicy, EventKind, Marker};
 use streak_core::config::Config;
+use streak_core::ipc::{Request, Response, StatusInfo};
 use streak_core::packet::MediaKind;
 use streak_core::storage::{Backend, StorageSetup};
 use streak_core::sysinfo;
@@ -92,6 +95,7 @@ fn trim_to_common_end(clip: &mut ClipData) {
 /// Result of a background save, handled on the main thread.
 enum SaveEvent {
     Done {
+        path: PathBuf,
         game: Option<String>,
         /// Set for auto clips: what happened in them ("3 kills").
         auto: Option<String>,
@@ -119,26 +123,44 @@ struct Job {
 struct SaveWorker {
     tx: Sender<Job>,
     pending: Arc<AtomicUsize>,
+    /// Clips folder and cleanup budget; replaced on config reload.
+    settings: Arc<Mutex<WorkerSettings>>,
+}
+
+type WorkerSettings = (PathBuf, Option<u64>);
+
+fn worker_settings(cfg: &Config) -> WorkerSettings {
+    (
+        cfg.resolved_clips_dir(),
+        cfg.storage
+            .cleanup_enabled
+            .then(|| u64::from(cfg.storage.cleanup_max_gb) << 30),
+    )
 }
 
 impl SaveWorker {
     fn spawn(cfg: &Config, events: &Sender<SaveEvent>) -> Self {
         let (tx, rx) = channel::<Job>();
         let pending = Arc::new(AtomicUsize::new(0));
-        let dir = cfg.resolved_clips_dir();
-        let cleanup_max = cfg
-            .storage
-            .cleanup_enabled
-            .then(|| u64::from(cfg.storage.cleanup_max_gb) << 30);
-        let (events, count) = (events.clone(), pending.clone());
+        let settings = Arc::new(Mutex::new(worker_settings(cfg)));
+        let (events, count, shared) = (events.clone(), pending.clone(), settings.clone());
         std::thread::spawn(move || {
             while let Ok(job) = rx.recv() {
+                let (dir, cleanup_max) = shared.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 write_job(job, &dir, cleanup_max, &events);
                 count.fetch_sub(1, Ordering::AcqRel);
                 sys::wake_main();
             }
         });
-        Self { tx, pending }
+        Self {
+            tx,
+            pending,
+            settings,
+        }
+    }
+
+    fn update(&self, cfg: &Config) {
+        *self.settings.lock().unwrap_or_else(|e| e.into_inner()) = worker_settings(cfg);
     }
 
     fn busy(&self) -> bool {
@@ -274,6 +296,7 @@ fn write_job(
                 t0.elapsed().as_secs_f64() * 1000.0
             );
             let _ = events.send(SaveEvent::Done {
+                path,
                 game,
                 auto,
                 secs: dur,
@@ -606,6 +629,93 @@ fn open_path(program: &str, path: &std::path::Path) {
     }
 }
 
+/// Launches `streak-ui.exe` next to this exe. False if it is not installed or failed to start.
+fn open_ui() -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    let Some(dir) = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(std::path::Path::to_path_buf))
+    else {
+        return false;
+    };
+    let exe = dir.join("streak-ui.exe");
+    if !exe.exists() {
+        return false;
+    }
+    match std::process::Command::new(&exe)
+        .current_dir(&dir)
+        .creation_flags(CREATE_NO_WINDOW)
+        .spawn()
+    {
+        Ok(_) => true,
+        Err(e) => {
+            tracing::warn!("could not start {}: {e}", exe.display());
+            false
+        }
+    }
+}
+
+fn tooltip_text(cfg: &Config, paused: bool, size: Option<(u32, u32)>) -> String {
+    if paused {
+        "Streak · Paused".to_string()
+    } else {
+        format!(
+            "Streak · Buffer {}{}",
+            fmt_mmss(f64::from(cfg.buffer_seconds)),
+            size.map_or_else(String::new, |(_, h)| format!(" · {h}p{}", cfg.fps))
+        )
+    }
+}
+
+/// What differs between two configs, i.e. what a reload has to apply.
+#[derive(Debug, Default, PartialEq, Eq)]
+struct Changes {
+    hotkey: bool,
+    autostart: bool,
+    buffer_len: bool,
+    policy: bool,
+    worker: bool,
+    storage_restart: bool,
+    capture: bool,
+    audio: bool,
+    cs2_enabled: bool,
+}
+
+fn diff_config(a: &Config, b: &Config) -> Changes {
+    Changes {
+        hotkey: a.hotkey_save != b.hotkey_save,
+        autostart: a.general.autostart != b.general.autostart,
+        buffer_len: a.buffer_seconds != b.buffer_seconds,
+        policy: a.buffer_seconds != b.buffer_seconds || a.games.cs2 != b.games.cs2,
+        worker: a.resolved_clips_dir() != b.resolved_clips_dir()
+            || a.storage.cleanup_enabled != b.storage.cleanup_enabled
+            || a.storage.cleanup_max_gb != b.storage.cleanup_max_gb,
+        storage_restart: a.ram_limit_mb != b.ram_limit_mb
+            || a.min_free_ram_mb != b.min_free_ram_mb
+            || a.storage.buffer_dir != b.storage.buffer_dir,
+        capture: a.monitor != b.monitor
+            || a.fps != b.fps
+            || a.resolution != b.resolution
+            || a.codec != b.codec
+            || a.quality != b.quality
+            || a.custom_bitrate_kbps != b.custom_bitrate_kbps
+            || a.capture_cursor != b.capture_cursor,
+        audio: a.audio != b.audio,
+        cs2_enabled: a.games.cs2.enabled != b.games.cs2.enabled,
+    }
+}
+
+fn mtime(p: &std::path::Path) -> Option<std::time::SystemTime> {
+    std::fs::metadata(p).and_then(|m| m.modified()).ok()
+}
+
+enum Cmd {
+    Tray(tray::Action),
+    Ipc(ipc_server::IpcMsg),
+    ReloadFile,
+}
+
 fn main() -> Result<()> {
     let args: Vec<String> = std::env::args().skip(1).collect();
     #[cfg(not(debug_assertions))]
@@ -681,10 +791,12 @@ fn main() -> Result<()> {
     // Hotkey: registration failure is not fatal.
     let manager = GlobalHotKeyManager::new().context("creating hotkey manager")?;
     let mut hotkey_id = None;
+    let mut cur_hotkey: Option<HotKey> = None;
     match hotkey::parse_hotkey(&cfg.hotkey_save) {
         Ok(hk) => match manager.register(hk) {
             Ok(()) => {
                 hotkey_id = Some(hk.id());
+                cur_hotkey = Some(hk);
                 tracing::info!("hotkey {} registered", cfg.hotkey_save);
             }
             Err(e) => tracing::error!(
@@ -727,26 +839,16 @@ fn main() -> Result<()> {
         cs2_restart = restart;
     }
     let hk_label = hotkey::hotkey_label(&cfg.hotkey_save);
-    let res_label = |size: Option<(u32, u32)>| {
-        size.map_or_else(String::new, |(_, h)| format!(" · {h}p{}", cfg.fps))
-    };
     let mut size = pipe.as_ref().map(|p| p.size);
     let mut monitor_name = pipe
         .as_ref()
         .map(|p| p.monitor_name.clone())
         .unwrap_or_default();
-    let tooltip = |paused: bool, size: Option<(u32, u32)>| {
-        if paused {
-            "Streak · Paused".to_string()
-        } else {
-            format!(
-                "Streak · Buffer {}{}",
-                fmt_mmss(f64::from(cfg.buffer_seconds)),
-                res_label(size)
-            )
-        }
-    };
-    let mut tray = match tray::Tray::new(&hk_label, cfg.general.autostart, &tooltip(false, size)) {
+    let mut tray = match tray::Tray::new(
+        &hk_label,
+        cfg.general.autostart,
+        &tooltip_text(&cfg, false, size),
+    ) {
         Ok(t) => Some(t),
         Err(e) => {
             tracing::error!("tray unavailable: {e:#}");
@@ -767,6 +869,15 @@ fn main() -> Result<()> {
         );
     }
     let mut detector = game::GameDetector::default();
+    let (ipc_tx, ipc_rx) = channel::<ipc_server::IpcMsg>();
+    ipc_server::spawn(ipc_tx);
+    let mut last_clip: Option<PathBuf> = None;
+    let mut last_ui_launch: Option<Instant> = None;
+    let mut cfg_mtime = mtime(&config_path);
+    let mut last_cfg_poll = Instant::now();
+    let cores = std::thread::available_parallelism().map_or(1.0, |n| n.get() as f32);
+    let mut cpu_sample = (Instant::now(), sys::process_cpu_100ns());
+    let mut cpu_pct = 0.0f32;
     let mut paused = false;
     let mut last_status = Instant::now() - Duration::from_secs(10);
     let mut last_maintain = Instant::now();
@@ -843,49 +954,268 @@ fn main() -> Result<()> {
             want_save = true;
         }
 
-        let actions = tray.as_ref().map(tray::Tray::poll).unwrap_or_default();
-        for a in actions {
-            match a {
-                tray::Action::Save => want_save = true,
-                tray::Action::Quit => break 'main,
-                tray::Action::OpenClips => {
-                    let dir = cfg.resolved_clips_dir();
-                    let _ = std::fs::create_dir_all(&dir);
-                    open_path("explorer.exe", &dir);
-                }
-                tray::Action::OpenConfig => open_path("notepad.exe", &config_path),
-                tray::Action::ToggleAutostart => {
-                    cfg.general.autostart = !cfg.general.autostart;
-                    if let Err(e) = autostart::set(cfg.general.autostart) {
-                        tracing::warn!("autostart change failed: {e:#}");
-                        cfg.general.autostart = !cfg.general.autostart;
-                    } else if let Err(e) = cfg.save_to(&config_path) {
-                        tracing::warn!("saving config failed: {e:#}");
+        let mut cmds: Vec<Cmd> = tray
+            .as_ref()
+            .map(tray::Tray::poll)
+            .unwrap_or_default()
+            .into_iter()
+            .map(Cmd::Tray)
+            .collect();
+        while let Ok(m) = ipc_rx.try_recv() {
+            cmds.push(Cmd::Ipc(m));
+        }
+        if last_cfg_poll.elapsed() >= Duration::from_secs(2) {
+            last_cfg_poll = Instant::now();
+            let m = mtime(&config_path);
+            if m != cfg_mtime {
+                cfg_mtime = m;
+                cmds.push(Cmd::ReloadFile);
+            }
+        }
+        for cmd in cmds {
+            let mut ack: Option<std::sync::mpsc::Sender<Response>> = None;
+            let mut set_pause: Option<bool> = None;
+            let mut do_reload = false;
+            match cmd {
+                Cmd::ReloadFile => do_reload = true,
+                Cmd::Ipc(m) => match m.req {
+                    Request::Status => {
+                        let b = buffer.stats();
+                        let info = StatusInfo {
+                            paused,
+                            game: detector.name(),
+                            buffer_filled_s: b.duration.as_secs_f32(),
+                            buffer_max_s: cfg.buffer_seconds,
+                            backend: match b.backend {
+                                Backend::Ram => "ram",
+                                Backend::Disk => "disk",
+                            }
+                            .into(),
+                            buffer_ram_mb: (b.ram_bytes >> 20) as u32,
+                            buffer_disk_mb: (b.disk_bytes >> 20) as u32,
+                            width: size.map_or(0, |s| s.0),
+                            height: size.map_or(0, |s| s.1),
+                            fps: cfg.fps,
+                            cpu_percent: cpu_pct,
+                            working_set_mb: (sys::working_set_bytes() >> 20) as u32,
+                            audio_ok: apipe.is_some(),
+                            cs2_events: cs2.is_some(),
+                            last_clip: last_clip.as_ref().map(|p| p.display().to_string()),
+                        };
+                        let _ = m.reply.send(Response::Status(info));
                     }
-                    if let Some(t) = &tray {
-                        t.set_autostart_checked(cfg.general.autostart);
-                    }
-                }
-                tray::Action::TogglePause => {
-                    paused = !paused;
-                    if paused {
-                        pause_buffer(&mut pipe, &mut apipe, &buffer, &cont, &acont);
-                    } else {
-                        tracing::info!("buffer resumed");
-                        sup.retry_at = Some(Instant::now());
-                        asup.retry_at = Some(Instant::now());
-                    }
-                    if let Some(t) = &mut tray {
-                        t.set_paused(paused);
-                        t.set_state(if paused {
-                            tray::TrayState::Idle
+                    Request::SaveClip => {
+                        let r = if paused {
+                            Response::Error {
+                                message: "Buffer is paused".into(),
+                            }
+                        } else if trigger_save(
+                            &buffer,
+                            &cfg,
+                            &worker,
+                            &policy,
+                            detector.name(),
+                            &ev_tx,
+                        ) {
+                            if let Some(t) = &mut tray {
+                                t.set_state(tray::TrayState::Saving);
+                            }
+                            Response::Ok
                         } else {
-                            tray::TrayState::Buffering
-                        });
-                        t.set_tooltip(&tooltip(paused, size));
+                            Response::Error {
+                                message: "Nothing to save right now".into(),
+                            }
+                        };
+                        let _ = m.reply.send(r);
                     }
-                    last_status = Instant::now() - Duration::from_secs(10);
+                    Request::SetPaused { paused: p } => {
+                        set_pause = Some(p);
+                        ack = Some(m.reply);
+                    }
+                    Request::ReloadConfig => {
+                        do_reload = true;
+                        ack = Some(m.reply);
+                    }
+                },
+                Cmd::Tray(a) => match a {
+                    tray::Action::Save => want_save = true,
+                    tray::Action::Quit => break 'main,
+                    tray::Action::OpenClips => {
+                        let dir = cfg.resolved_clips_dir();
+                        let _ = std::fs::create_dir_all(&dir);
+                        open_path("explorer.exe", &dir);
+                    }
+                    tray::Action::OpenConfig => open_path("notepad.exe", &config_path),
+                    tray::Action::OpenUi => {
+                        if last_ui_launch.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
+                            last_ui_launch = Some(Instant::now());
+                            if !open_ui() {
+                                toasts.show(
+                                    toast::Toast {
+                                        kind: toast::Kind::Info,
+                                        title: "UI not installed".into(),
+                                        subtitle: "streak-ui.exe was not found next to Streak"
+                                            .into(),
+                                    },
+                                    &monitor_name,
+                                );
+                            }
+                        }
+                    }
+                    tray::Action::ToggleAutostart => {
+                        cfg.general.autostart = !cfg.general.autostart;
+                        if let Err(e) = autostart::set(cfg.general.autostart) {
+                            tracing::warn!("autostart change failed: {e:#}");
+                            cfg.general.autostart = !cfg.general.autostart;
+                        } else if let Err(e) = cfg.save_to(&config_path) {
+                            tracing::warn!("saving config failed: {e:#}");
+                        }
+                        if let Some(t) = &tray {
+                            t.set_autostart_checked(cfg.general.autostart);
+                        }
+                    }
+                    tray::Action::TogglePause => set_pause = Some(!paused),
+                },
+            }
+            if let Some(p) = set_pause
+                && p != paused
+            {
+                paused = p;
+                if paused {
+                    pause_buffer(&mut pipe, &mut apipe, &buffer, &cont, &acont);
+                } else {
+                    tracing::info!("buffer resumed");
+                    sup.retry_at = Some(Instant::now());
+                    asup.retry_at = Some(Instant::now());
                 }
+                if let Some(t) = &mut tray {
+                    t.set_paused(paused);
+                    t.set_state(if paused {
+                        tray::TrayState::Idle
+                    } else {
+                        tray::TrayState::Buffering
+                    });
+                    t.set_tooltip(&tooltip_text(&cfg, paused, size));
+                }
+                last_status = Instant::now() - Duration::from_secs(10);
+            }
+            let mut result = Response::Ok;
+            if do_reload {
+                cfg_mtime = mtime(&config_path);
+                match Config::load_or_create_at(&config_path) {
+                    Err(e) => {
+                        tracing::warn!("config reload failed, keeping current settings: {e:#}");
+                        result = Response::Error {
+                            message: format!("{e:#}"),
+                        };
+                    }
+                    Ok(new) => {
+                        let ch = diff_config(&cfg, &new);
+                        cfg = new;
+                        let mut applied: Vec<&str> = Vec::new();
+                        if ch.hotkey {
+                            if let Some(old) = cur_hotkey.take() {
+                                let _ = manager.unregister(old);
+                            }
+                            hotkey_id = None;
+                            match hotkey::parse_hotkey(&cfg.hotkey_save) {
+                                Ok(hk) => match manager.register(hk) {
+                                    Ok(()) => {
+                                        hotkey_id = Some(hk.id());
+                                        cur_hotkey = Some(hk);
+                                        if let Some(t) = &tray {
+                                            t.set_save_label(&hotkey::hotkey_label(
+                                                &cfg.hotkey_save,
+                                            ));
+                                        }
+                                    }
+                                    Err(e) => tracing::error!(
+                                        "could not register hotkey {}: {e}",
+                                        cfg.hotkey_save
+                                    ),
+                                },
+                                Err(e) => {
+                                    tracing::error!("invalid hotkey {:?}: {e}", cfg.hotkey_save)
+                                }
+                            }
+                            applied.push("hotkey");
+                        }
+                        if ch.autostart {
+                            if let Err(e) = autostart::set(cfg.general.autostart) {
+                                tracing::warn!("autostart sync failed: {e:#}");
+                            }
+                            if let Some(t) = &tray {
+                                t.set_autostart_checked(cfg.general.autostart);
+                            }
+                            applied.push("autostart");
+                        }
+                        if ch.buffer_len {
+                            buffer.set_max_duration(Duration::from_secs(u64::from(
+                                cfg.buffer_seconds,
+                            )));
+                            if let Some(t) = &mut tray {
+                                t.set_tooltip(&tooltip_text(&cfg, paused, size));
+                            }
+                            applied.push("buffer length");
+                        }
+                        if ch.policy {
+                            policy = ClipPolicy::new(cfg.games.cs2.clone(), cfg.buffer_seconds);
+                            applied.push("game events");
+                        }
+                        if ch.worker {
+                            worker.update(&cfg);
+                            applied.push("clips folder/cleanup");
+                        }
+                        if ch.cs2_enabled {
+                            if cfg.games.cs2.enabled && cs2.is_none() {
+                                if let Some((i, _)) =
+                                    start_cs2(&mut cfg, &config_path, game_tx.clone())
+                                {
+                                    cs2 = Some(i);
+                                }
+                            } else if !cfg.games.cs2.enabled
+                                && let Some(mut i) = cs2.take()
+                            {
+                                i.stop();
+                            }
+                            applied.push("CS2 integration");
+                        }
+                        if ch.capture {
+                            if let Some(p) = pipe.take()
+                                && let Err(e) = p.shutdown()
+                            {
+                                tracing::warn!("{e:#}");
+                            }
+                            sup.retry_at = Some(Instant::now());
+                            applied.push("capture (restarting video)");
+                        }
+                        if ch.audio {
+                            if let Some(a) = apipe.take()
+                                && let Err(e) = a.shutdown()
+                            {
+                                tracing::warn!("{e:#}");
+                            }
+                            asup.retry_at = Some(Instant::now());
+                            applied.push("audio (restarting)");
+                        }
+                        if ch.storage_restart {
+                            tracing::warn!(
+                                "RAM limit / buffer folder changed: takes effect after restarting Streak"
+                            );
+                        }
+                        tracing::info!(
+                            "config reloaded; applied: {}",
+                            if applied.is_empty() {
+                                "(nothing changed)".to_string()
+                            } else {
+                                applied.join(", ")
+                            }
+                        );
+                    }
+                }
+            }
+            if let Some(tx) = ack {
+                let _ = tx.send(result);
             }
         }
         if want_save
@@ -905,11 +1235,13 @@ fn main() -> Result<()> {
             }
             match ev {
                 SaveEvent::Done {
+                    path,
                     game,
                     auto,
                     secs,
                     mib,
                 } => {
+                    last_clip = Some(path);
                     if cfg.general.save_sound {
                         sound::play_save();
                     }
@@ -992,13 +1324,17 @@ fn main() -> Result<()> {
                 size = Some(p.size);
                 monitor_name.clone_from(&p.monitor_name);
                 if let Some(t) = &mut tray {
-                    t.set_tooltip(&tooltip(false, size));
+                    t.set_tooltip(&tooltip_text(&cfg, false, size));
                 }
             }
         }
 
         if last_status.elapsed() >= Duration::from_secs(3) {
             last_status = Instant::now();
+            let (now, cpu) = (Instant::now(), sys::process_cpu_100ns());
+            let wall = now.duration_since(cpu_sample.0).as_secs_f32().max(1e-3);
+            cpu_pct = cpu.saturating_sub(cpu_sample.1) as f32 / 1e7 / wall * 100.0 / cores;
+            cpu_sample = (now, cpu);
             if let Some(t) = &tray {
                 if paused {
                     t.set_status("Paused");
@@ -1042,4 +1378,22 @@ fn main() -> Result<()> {
     }
     buffer.shutdown();
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn diff_config_detects_what_changed() {
+        let a = Config::default();
+        assert_eq!(diff_config(&a, &a.clone()), Changes::default());
+        let mut b = a.clone();
+        b.buffer_seconds += 10;
+        b.fps = if a.fps == 60 { 30 } else { 60 };
+        b.audio.bitrate_kbps += 16;
+        let c = diff_config(&a, &b);
+        assert!(c.buffer_len && c.policy && c.capture && c.audio);
+        assert!(!c.hotkey && !c.worker && !c.cs2_enabled);
+    }
 }

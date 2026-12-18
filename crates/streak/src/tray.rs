@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result};
 use tray_icon::menu::{CheckMenuItem, Menu, MenuEvent, MenuId, MenuItem, PredefinedMenuItem};
-use tray_icon::{Icon, TrayIcon, TrayIconBuilder};
+use tray_icon::{Icon, MouseButton, MouseButtonState, TrayIcon, TrayIconBuilder, TrayIconEvent};
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum TrayState {
@@ -13,6 +13,7 @@ pub enum TrayState {
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Action {
+    OpenUi,
     Save,
     TogglePause,
     OpenClips,
@@ -27,6 +28,7 @@ pub struct Tray {
     state: TrayState,
     status: MenuItem,
     pause: MenuItem,
+    save: MenuItem,
     autostart: CheckMenuItem,
     ids: Vec<(MenuId, Action)>,
     tooltip: String,
@@ -50,6 +52,7 @@ impl Tray {
             make_icon(include_bytes!(concat!(env!("OUT_DIR"), "/tray_idle.rgba")))?,
         ];
         let status = MenuItem::new("Starting...", false, None);
+        let open_ui = MenuItem::new("Open Streak", true, None);
         let save = MenuItem::new(format!("Save clip ({hotkey_label})"), true, None);
         let pause = MenuItem::new("Pause buffer", true, None);
         let clips = MenuItem::new("Open clips folder", true, None);
@@ -58,6 +61,7 @@ impl Tray {
         let quit = MenuItem::new("Quit", true, None);
         let menu = Menu::new();
         menu.append_items(&[
+            &open_ui,
             &status,
             &PredefinedMenuItem::separator(),
             &save,
@@ -70,6 +74,7 @@ impl Tray {
         ])
         .context("building tray menu")?;
         let ids = vec![
+            (open_ui.id().clone(), Action::OpenUi),
             (save.id().clone(), Action::Save),
             (pause.id().clone(), Action::TogglePause),
             (clips.id().clone(), Action::OpenClips),
@@ -81,6 +86,7 @@ impl Tray {
             .with_icon(icons[0].clone())
             .with_tooltip(tooltip)
             .with_menu(Box::new(menu))
+            .with_menu_on_left_click(false)
             .build()
             .context("creating tray icon (Shell_NotifyIcon)")?;
         tracing::info!("tray icon created");
@@ -90,6 +96,7 @@ impl Tray {
             state: TrayState::Buffering,
             status,
             pause,
+            save,
             autostart: auto,
             ids,
             tooltip: tooltip.to_string(),
@@ -130,6 +137,10 @@ impl Tray {
         });
     }
 
+    pub fn set_save_label(&self, hotkey_label: &str) {
+        self.save.set_text(format!("Save clip ({hotkey_label})"));
+    }
+
     pub fn set_autostart_checked(&self, on: bool) {
         self.autostart.set_checked(on);
     }
@@ -140,6 +151,16 @@ impl Tray {
         while let Ok(ev) = MenuEvent::receiver().try_recv() {
             if let Some((_, a)) = self.ids.iter().find(|(id, _)| *id == ev.id) {
                 out.push(*a);
+            }
+        }
+        while let Ok(ev) = TrayIconEvent::receiver().try_recv() {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = ev
+            {
+                out.push(Action::OpenUi);
             }
         }
         out
