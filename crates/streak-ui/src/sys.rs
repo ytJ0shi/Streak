@@ -132,3 +132,21 @@ pub fn start_recorder() -> Result<(), String> {
         .map(|_| ())
         .map_err(|e| e.to_string())
 }
+
+/// Free bytes on the volume holding `path` (0 on failure; walks up to an existing ancestor).
+pub fn free_space(path: &std::path::Path) -> u64 {
+    use std::os::windows::ffi::OsStrExt;
+    use windows::Win32::Storage::FileSystem::GetDiskFreeSpaceExW;
+    let mut p = path;
+    while !p.exists() {
+        match p.parent() {
+            Some(x) => p = x,
+            None => return 0,
+        }
+    }
+    let w: Vec<u16> = p.as_os_str().encode_wide().chain([0]).collect();
+    let mut free = 0u64;
+    // SAFETY: `w` is NUL-terminated and `free` is a valid out-pointer.
+    let ok = unsafe { GetDiskFreeSpaceExW(PCWSTR(w.as_ptr()), Some(&mut free), None, None) };
+    if ok.is_ok() { free } else { 0 }
+}

@@ -161,7 +161,7 @@ fn delete(path: &Path, mode: DeleteMode) -> std::io::Result<()> {
     }
 }
 
-fn recycle(path: &Path) -> std::io::Result<()> {
+pub fn recycle(path: &Path) -> std::io::Result<()> {
     use std::os::windows::ffi::OsStrExt;
     use windows::Win32::UI::Shell::{
         FO_DELETE, FOF_ALLOWUNDO, FOF_NOCONFIRMATION, FOF_NOERRORUI, FOF_SILENT, SHFILEOPSTRUCTW,

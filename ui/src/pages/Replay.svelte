@@ -29,7 +29,7 @@
   <Card title="Buffer length" sub="How far back a saved clip can reach.">
     <div class="row" style="align-items:baseline;gap:8px;margin-bottom:6px"><span class="num grad-text" style="font-family:var(--font-display);font-size:42px;font-weight:700;letter-spacing:-.02em;line-height:1">{mmss(cfg.buffer_seconds)}</span><span class="t3">min : sec</span></div>
     <Slider bind:value={bufPct} label="Buffer length" />
-    <div style="position:relative;height:16px;font-size:11px;color:var(--t3)">{#each [[10,"10 s"],[60,"1 min"],[120,"2 min"],[300,"5 min"],[600,"10 min"]] as [s,l]}<span style="position:absolute;left:{toPct(s)}%;transform:translateX(-{toPct(s)}%)">{l}</span>{/each}</div>
+    <div style="position:relative;height:16px;font-size:11px;color:var(--t3)">{#each [[10,"10 s"],[60,"1 min"],[120,"2 min"],[300,"5 min"],[600,"10 min"]] as [s,l]}<span style="position:absolute;left:{toPct(s as number)}%;transform:translateX(-{toPct(s as number)}%)">{l}</span>{/each}</div>
     <div class="row" style="gap:6px;margin-top:12px">{#each [30, 60, 120, 300] as s}<button class="chip {cfg.buffer_seconds === s ? 'on' : ''}" onclick={() => (cfg.buffer_seconds = s)}>{s < 60 ? `${s} s` : `${s / 60} min`}</button>{/each}</div>
     <div class="sub" style="margin-top:10px">≈ {st.est ? gb(st.est.buffer_ram_mb) : "–"} at current quality.</div>
   </Card>

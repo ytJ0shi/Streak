@@ -62,7 +62,7 @@
     </aside>
     <main class="col" style="flex:1;gap:12px;padding-top:2px;min-height:0">
       <StatusStrip />
-      {#if route === "library"}<Library />{:else}<Settings {section} bind:fx />{/if}
+      {#if route === "library"}<Library onsettings={() => { section = "replay"; route = "settings"; }} />{:else}<Settings {section} bind:fx />{/if}
     </main>
   </div>
 </div>

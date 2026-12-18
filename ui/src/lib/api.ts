@@ -36,3 +36,17 @@ export const listRunningApps = () => invoke<string[]>("list_running_apps");
 export const startRecorder = () => invoke<void>("start_recorder");
 export const getUiSettings = () => invoke<{ window_effect: Effect }>("get_ui_settings");
 export const setUiSettings = (window_effect: Effect) => invoke<{ window_effect: Effect }>("set_ui_settings", { settings: { window_effect } });
+
+export type Marker = { kind: string; count: number; t: number };
+export type Clip = {
+  name: string; path: string; size: number; mtime_ms: number; game: string; auto: boolean;
+  duration_s: number; width: number; height: number; fps: number; markers: Marker[]; favorite: boolean;
+};
+export type StorageUsage = { used_bytes: number; free_bytes: number; clip_count: number; cleanup_enabled: boolean; cleanup_max_gb: number };
+export const listClips = () => invoke<Clip[]>("list_clips");
+export const thumbnail = (name: string) => invoke<string>("thumbnail", { name });
+export const setFavorite = (name: string, favorite: boolean) => invoke<void>("set_favorite", { name, favorite });
+export const deleteClip = (name: string) => invoke<void>("delete_clip", { name });
+export const revealClip = (name: string) => invoke<void>("reveal_clip", { name });
+export const openClipsFolder = () => invoke<void>("open_clips_folder");
+export const storageUsage = () => invoke<StorageUsage>("storage_usage");

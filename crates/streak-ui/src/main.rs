@@ -2,6 +2,8 @@
 //! Streak UI: Tauri shell. Talks to `streak.exe` over the named pipe; edits the shared config file.
 
 mod ipc_client;
+mod library;
+mod media;
 mod sys;
 
 use serde::{Deserialize, Serialize};
@@ -55,7 +57,7 @@ fn apply_effect(win: &WebviewWindow, name: &str) {
 }
 
 /// Config file in use: `STREAK_CONFIG` or the default path (same rule as `streak.exe`).
-fn config_path() -> Result<PathBuf, String> {
+pub(crate) fn config_path() -> Result<PathBuf, String> {
     match std::env::var_os("STREAK_CONFIG") {
         Some(p) => Ok(PathBuf::from(p)),
         None => Config::default_path().map_err(|e| e.to_string()),
@@ -174,6 +176,7 @@ fn main() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        .manage(library::Library::default())
         .setup(|app| {
             if let Some(w) = app.get_webview_window("main") {
                 apply_effect(&w, &load_ui_settings().window_effect);
@@ -190,6 +193,13 @@ fn main() {
             list_monitors,
             list_running_apps,
             start_recorder,
+            library::list_clips,
+            library::thumbnail,
+            library::set_favorite,
+            library::delete_clip,
+            library::reveal_clip,
+            library::open_clips_folder,
+            library::storage_usage,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Streak UI");

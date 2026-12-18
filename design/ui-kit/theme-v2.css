@@ -1,0 +1,50 @@
+/* Streak design V2 — monochrome "frosted white" theme.
+   Extracted from design/screens.html (V2 boards) as overrides on top of tokens.css + components.css.
+   Load after both. */
+
+.win { --accent-glow: rgba(200,215,245,.4); --accent-tint: rgba(255,255,255,.11); --accent-line: rgba(255,255,255,.42); --accent-text: #fff; }
+
+:root {
+  --accent-ink: #0B0E16; --accent-glow: rgba(200,215,245,.4); --accent-tint: rgba(255,255,255,.11); --accent-line: rgba(255,255,255,.42); --accent-text: #fff;
+  --wallpaper: radial-gradient(900px 640px at 12% 0%,#5a6b8c 0,transparent 62%),radial-gradient(760px 560px at 95% 15%,#3c4a66 0,transparent 62%),radial-gradient(900px 640px at 70% 110%,#6b5f7e 0,transparent 62%),radial-gradient(600px 420px at 25% 95%,#34506a 0,transparent 60%),#0d1018;
+  --win-tint: rgba(14,16,23,.40); --win-blur: blur(70px) saturate(130%);
+  --glass-fill: linear-gradient(180deg,rgba(255,255,255,.13),rgba(255,255,255,.045)),rgba(20,22,32,.30);
+  --glass-blur: blur(36px) saturate(190%); --glass-blur-strong: blur(52px) saturate(200%);
+  --glass-fill-strong: linear-gradient(180deg,rgba(60,64,84,.62),rgba(26,28,40,.58));
+  --line-1: rgba(255,255,255,.08); --line-2: rgba(255,255,255,.17); --line-hi: rgba(255,255,255,.34);
+  --spec: inset 0 1px 0 rgba(255,255,255,.32),inset 0 -1px 0 rgba(255,255,255,.04);
+  --ok: #8FD8B4; --warn: #E8C27A; --danger: #EE8A93; --info: #9DBDF0;
+  --r-md: 14px; --r-lg: 16px; --r-xl: 20px;
+  --glow-focus: inset 0 0 0 1px rgba(255,255,255,.55),inset 0 0 14px -2px rgba(255,255,255,.18),0 0 0 3px rgba(255,255,255,.14);
+  --sh-2: 0 18px 44px -16px rgba(0,0,0,.6),0 2px 6px rgba(0,0,0,.25);
+}
+
+.glass { border-color: rgba(255,255,255,.2); box-shadow: var(--spec),inset 0 0 0 1px rgba(255,255,255,.025),var(--sh-2); }
+.glass::after { content: ""; position: absolute; inset: 0; border-radius: inherit; background: linear-gradient(135deg,rgba(255,255,255,.11),transparent 34%,transparent 70%,rgba(255,255,255,.04)); pointer-events: none; }
+.btn { background: rgba(255,255,255,.1); backdrop-filter: blur(14px); }
+.btn.primary { background: linear-gradient(#fff,#D5DCEB); color: #0B0E16; box-shadow: inset 0 1px 0 #fff,0 8px 24px -8px rgba(255,255,255,.35),0 1px 2px rgba(0,0,0,.4); }
+.btn.primary:hover, .btn.primary.is-hover { filter: none; background: linear-gradient(#fff,#E6EBF6); }
+.btn.primary:focus-visible, .btn.primary.is-focus { box-shadow: inset 0 1px 0 #fff,0 0 0 2px var(--solid-1),0 0 0 4px rgba(255,255,255,.7); }
+.btn.danger { color: var(--danger); }
+.nav.on { background: rgba(255,255,255,.14); }
+.nav.on::before { background: #fff; box-shadow: 0 0 10px rgba(255,255,255,.6); }
+.chip.on { background: rgba(255,255,255,.16); border-color: rgba(255,255,255,.4); box-shadow: inset 0 1px 0 rgba(255,255,255,.2); }
+.chip.on .ic, .nav.on .ic { color: #fff; }
+.sw:checked { background: rgba(255,255,255,.9); box-shadow: 0 0 12px -2px rgba(255,255,255,.4); }
+.sw:checked::after { background: #12141c; }
+.rng::-webkit-slider-runnable-track { background: linear-gradient(90deg,rgba(255,255,255,.55),#fff) 0/var(--v) 100% no-repeat,rgba(255,255,255,.14); }
+.meter i { background: linear-gradient(90deg,rgba(255,255,255,.6),#fff); }
+.dot.rec { background: #FF6B6B; animation: rec2 1.8s var(--ease-out) infinite; }
+@keyframes rec2 { 0% { box-shadow: 0 0 0 0 rgba(255,107,107,.5); } 70%, 100% { box-shadow: 0 0 0 7px transparent; } }
+.ev .ic, .ev.kill .ic, .ev.headshot .ic, .ev.multikill .ic, .ev.knockdown .ic { color: #fff; }
+.thumb .art { filter: saturate(.55) brightness(.95); }
+.thumb .scrub i { background: #fff; box-shadow: 0 0 10px rgba(255,255,255,.6); }
+.mon .scr > div:first-child { filter: saturate(.3); }
+.mk, .mk.h, .mk.n { background: linear-gradient(#fff,#CFD7E8); color: #0B0E16; }
+.mk.d { background: rgba(238,138,147,.9); color: #2A0A0E; }
+.toast .tile { background: linear-gradient(#fff,#D5DCEB); color: #0B0E16; }
+.toast .life { background: #fff; opacity: .8; }
+.tag.acc { background: rgba(255,255,255,.14); color: #fff; }
+.opt.on .rd, .pre.on .rd { background: #fff; }
+.strip { filter: saturate(.2); }
+.grad-text { background: linear-gradient(#fff,#AEB9D1) text; -webkit-background-clip: text; color: transparent; }

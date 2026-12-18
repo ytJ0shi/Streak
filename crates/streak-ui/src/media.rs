@@ -1,0 +1,134 @@
+//! FFmpeg helpers for the library: header probe and single-frame JPEG thumbnails (software decode).
+
+use anyhow::{Context, Result, anyhow};
+use rsmpeg::avcodec::{AVCodec, AVCodecContext};
+use rsmpeg::avformat::AVFormatContextInput;
+use rsmpeg::avutil::AVFrame;
+use rsmpeg::ffi;
+use rsmpeg::swscale::SwsContext;
+use std::ffi::CString;
+use std::path::Path;
+
+#[derive(Debug, Clone, Copy, Default)]
+pub struct Probe {
+    pub duration_s: f64,
+    pub width: u32,
+    pub height: u32,
+    pub fps: f64,
+}
+
+fn open(path: &Path) -> Result<AVFormatContextInput> {
+    let c = CString::new(path.to_string_lossy().as_bytes())?;
+    AVFormatContextInput::open(&c).map_err(|e| anyhow!("open {}: {e}", path.display()))
+}
+
+/// Reads container headers only.
+pub fn probe(path: &Path) -> Result<Probe> {
+    let ctx = open(path)?;
+    let (idx, _) = ctx
+        .find_best_stream(ffi::AVMEDIA_TYPE_VIDEO)?
+        .context("no video stream")?;
+    let s = &ctx.streams()[idx];
+    let par = s.codecpar();
+    let r = s.avg_frame_rate;
+    let fps = if r.den > 0 {
+        f64::from(r.num) / f64::from(r.den)
+    } else {
+        0.0
+    };
+    let dur = if ctx.duration > 0 {
+        ctx.duration as f64 / f64::from(ffi::AV_TIME_BASE)
+    } else {
+        0.0
+    };
+    Ok(Probe {
+        duration_s: dur,
+        width: par.width.max(0) as u32,
+        height: par.height.max(0) as u32,
+        fps,
+    })
+}
+
+/// Decodes the first frame at/after `at_s` (keyframe-granular) and writes a JPEG of width 320.
+pub fn thumbnail(path: &Path, at_s: f64, out: &Path) -> Result<()> {
+    let mut ctx = open(path)?;
+    let (idx, dec) = ctx
+        .find_best_stream(ffi::AVMEDIA_TYPE_VIDEO)?
+        .context("no video stream")?;
+    let mut dctx = AVCodecContext::new(&dec);
+    dctx.apply_codecpar(&ctx.streams()[idx].codecpar())?;
+    dctx.open(None)?;
+    let dur = ctx.duration as f64 / f64::from(ffi::AV_TIME_BASE);
+    let at = if dur > 0.0 { at_s.min(dur * 0.9) } else { 0.0 };
+    if at > 0.0 {
+        let tb = ctx.streams()[idx].time_base;
+        let ts = (at * f64::from(tb.den) / f64::from(tb.num.max(1))) as i64;
+        let _ = ctx.seek(idx as i32, ts, ffi::AVSEEK_FLAG_BACKWARD as i32);
+    }
+    let mut src: Option<AVFrame> = None;
+    'outer: while let Some(pkt) = ctx.read_packet()? {
+        if pkt.stream_index as usize != idx {
+            continue;
+        }
+        dctx.send_packet(Some(&pkt))?;
+        match dctx.receive_frame() {
+            Ok(f) => {
+                src = Some(f);
+                break 'outer;
+            }
+            Err(rsmpeg::error::RsmpegError::DecoderDrainError)
+            | Err(rsmpeg::error::RsmpegError::DecoderFlushedError) => {}
+            Err(e) => return Err(e.into()),
+        }
+    }
+    let src = src.context("no frame decoded")?;
+    let (sw, sh) = (src.width, src.height);
+    let dw = 320;
+    let dh = (((i64::from(dw) * i64::from(sh) / i64::from(sw.max(1))) as i32) & !1).max(2);
+    let mut sws = SwsContext::get_context(
+        sw,
+        sh,
+        src.format,
+        dw,
+        dh,
+        ffi::AV_PIX_FMT_YUVJ420P,
+        ffi::SWS_BILINEAR,
+        None,
+        None,
+        None,
+    )
+    .context("sws context")?;
+    let mut dst = AVFrame::new();
+    dst.set_format(ffi::AV_PIX_FMT_YUVJ420P);
+    dst.set_width(dw);
+    dst.set_height(dh);
+    dst.alloc_buffer()?;
+    sws.scale_frame(&src, 0, sh, &mut dst)?;
+    dst.set_pts(0);
+
+    let enc = AVCodec::find_encoder(ffi::AV_CODEC_ID_MJPEG).context("mjpeg encoder missing")?;
+    let mut ectx = AVCodecContext::new(&enc);
+    // SAFETY: plain field writes on a freshly allocated, unopened codec context.
+    unsafe {
+        let p = ectx.as_mut_ptr();
+        (*p).width = dw;
+        (*p).height = dh;
+        (*p).pix_fmt = ffi::AV_PIX_FMT_YUVJ420P;
+        (*p).time_base = ffi::AVRational { num: 1, den: 25 };
+        (*p).flags |= ffi::AV_CODEC_FLAG_QSCALE as i32;
+        (*p).global_quality = 3 * ffi::FF_QP2LAMBDA as i32;
+    }
+    ectx.open(None)?;
+    ectx.send_frame(Some(&dst))?;
+    ectx.send_frame(None)?;
+    let pkt = ectx.receive_packet()?;
+    // SAFETY: packet data/size describe a valid buffer owned by `pkt`.
+    let bytes = unsafe { std::slice::from_raw_parts(pkt.data, pkt.size as usize) };
+    if let Some(d) = out.parent() {
+        std::fs::create_dir_all(d)?;
+    }
+    let tmp = out.with_extension("tmp");
+    std::fs::write(&tmp, bytes)?;
+    std::fs::rename(&tmp, out)?;
+    Ok(())
+}

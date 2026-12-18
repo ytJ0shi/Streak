@@ -16,7 +16,9 @@ pub enum Request {
     ReloadConfig,
     /// Save a clip now, like the hotkey.
     SaveClip,
-    SetPaused { paused: bool },
+    SetPaused {
+        paused: bool,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

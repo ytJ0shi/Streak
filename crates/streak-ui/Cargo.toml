@@ -9,7 +9,9 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 streak-core = { path = "../streak-core" }
-tauri = "2"
+tauri = { version = "2", features = ["protocol-asset"] }
+notify = "8"
+rsmpeg = { version = "0.18", default-features = false, features = ["ffmpeg8", "link_system_ffmpeg"] }
 tauri-plugin-single-instance = "2"
 tauri-plugin-dialog = "2"
 serde.workspace = true
@@ -22,6 +24,7 @@ windows = { version = "0.62", features = [
   "Win32_Graphics_Dxgi",
   "Win32_Graphics_Dxgi_Common",
   "Win32_Graphics_Gdi",
+  "Win32_Storage_FileSystem",
   "Win32_System_Diagnostics_ToolHelp",
 ] }
 
