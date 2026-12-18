@@ -1,6 +1,9 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Streak UI: Tauri shell. Talks to `streak.exe` over the named pipe; edits the shared config file.
 
+mod editor;
+mod export;
+mod ff;
 mod ipc_client;
 mod library;
 mod media;
@@ -174,6 +177,26 @@ fn start_recorder() -> Result<(), String> {
 }
 
 fn main() {
+    let argv: Vec<String> = std::env::args().collect();
+    if argv.get(1).map(String::as_str) == Some("--debug-export") {
+        std::process::exit(export::debug_cli(&argv[2..]));
+    }
+    if argv.get(1).map(String::as_str) == Some("--debug-open") {
+        let clips = config_path()
+            .and_then(|p| Config::load_or_create_at(&p).map_err(|e| e.to_string()))
+            .map(|c| c.resolved_clips_dir())
+            .unwrap_or_default();
+        match editor::open_clip(&clips, argv.get(2).map_or("", String::as_str)) {
+            Ok(c) => println!(
+                "{} tracks, peaks {:?}, markers {}",
+                c.tracks.len(),
+                c.tracks.iter().map(|t| t.peaks.len()).collect::<Vec<_>>(),
+                c.markers.len()
+            ),
+            Err(e) => eprintln!("error: {e:#}"),
+        }
+        return;
+    }
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             if let Some(w) = app.get_webview_window("main") {
@@ -184,6 +207,7 @@ fn main() {
         }))
         .plugin(tauri_plugin_dialog::init())
         .manage(library::Library::default())
+        .manage(export::Exports::default())
         .setup(|app| {
             if let Some(w) = app.get_webview_window("main") {
                 apply_effect(&w, &load_ui_settings().window_effect);
@@ -207,6 +231,12 @@ fn main() {
             library::reveal_clip,
             library::open_clips_folder,
             library::storage_usage,
+            editor::editor_open,
+            editor::reveal_path,
+            editor::copy_file_to_clipboard,
+            export::export_estimate,
+            export::export_start,
+            export::export_cancel,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Streak UI");

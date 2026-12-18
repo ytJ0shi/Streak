@@ -6,11 +6,13 @@
   import StatusStrip from "./StatusStrip.svelte";
   import Library from "./pages/Library.svelte";
   import Settings from "./pages/Settings.svelte";
+  import Editor from "./pages/Editor.svelte";
   import { loadConfig, refreshStatus } from "./lib/state.svelte";
   import { getUiSettings, type Effect } from "./lib/api";
   import { applyTheme } from "./lib/theme";
 
-  let route = $state<"library" | "settings">("library");
+  let route = $state<"library" | "settings" | "editor">("library");
+  let editing = $state("");
   let section = $state("capture");
   let fx = $state<Effect>("none");
   const SECTIONS: [string, string, string][] = [
@@ -23,6 +25,8 @@
     document.documentElement.classList.toggle("no-lg", !lg);
     applyTheme("frost");
     getUiSettings().then((s) => { fx = s.window_effect; applyTheme(s.theme); }).catch(() => {});
+    const mockClip = import.meta.env.DEV && !("__TAURI_INTERNALS__" in window) ? new URLSearchParams(location.search).get("editor") : null;
+    if (mockClip) { editing = mockClip; route = "editor"; } // dev-only: open the editor against lib/editorMock.ts
     loadConfig();
     refreshStatus();
     const t = setInterval(() => { if (!document.hidden) refreshStatus(); }, 2000);
@@ -43,7 +47,7 @@
   <TitleBar />
   <div class="layout">
     <aside class="glass side">
-      <button class="nav {route === 'library' ? 'on' : ''}" onclick={() => (route = "library")} style="border:0;background:none;font:inherit"><Icon n="library" /><span>Library</span></button>
+      <button class="nav {route === 'library' || route === 'editor' ? 'on' : ''}" onclick={() => (route = "library")} style="border:0;background:none;font:inherit"><Icon n="library" /><span>Library</span></button>
       <button class="nav {route === 'settings' ? 'on' : ''}" onclick={() => (route = "settings")} style="border:0;background:none;font:inherit"><Icon n="settings" /><span>Settings</span></button>
       {#if route === "settings"}
         <div class="lbl" style="padding:12px 10px 4px">Settings</div>
@@ -55,8 +59,10 @@
       <div class="sub" style="padding:6px 10px;font-size:11px">Streak 0.1.0</div>
     </aside>
     <main class="col" style="flex:1;gap:12px;padding-top:2px;min-height:0">
-      <StatusStrip />
-      {#if route === "library"}<Library onsettings={() => { section = "replay"; route = "settings"; }} />{:else}<Settings {section} bind:fx />{/if}
+      {#if route !== "editor"}<StatusStrip />{/if}
+      {#if route === "library"}<Library onsettings={() => { section = "replay"; route = "settings"; }} onedit={(n: string) => { editing = n; route = "editor"; }} />
+      {:else if route === "editor"}{#key editing}<Editor name={editing} onback={() => (route = "library")} />{/key}
+      {:else}<Settings {section} bind:fx />{/if}
     </main>
   </div>
 </div>

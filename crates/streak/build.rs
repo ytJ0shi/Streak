@@ -1,4 +1,4 @@
-//! Copies the FFmpeg runtime DLLs next to the built exe so it runs without PATH changes.
+//! Copies the FFmpeg runtime DLLs and ffmpeg.exe (export child process) next to the built exe so it runs without PATH changes.
 use std::path::PathBuf;
 
 fn main() {
@@ -19,7 +19,11 @@ fn main() {
     };
     for e in entries.flatten() {
         let p = e.path();
-        if p.extension().is_some_and(|x| x.eq_ignore_ascii_case("dll")) {
+        let is_dll = p.extension().is_some_and(|x| x.eq_ignore_ascii_case("dll"));
+        let is_ffmpeg = p
+            .file_name()
+            .is_some_and(|n| n.eq_ignore_ascii_case("ffmpeg.exe"));
+        if is_dll || is_ffmpeg {
             let dest = profile_dir.join(p.file_name().unwrap());
             if let Err(err) = std::fs::copy(&p, &dest) {
                 println!("cargo:warning=copy {} failed: {err}", p.display());

@@ -70,6 +70,6 @@ Known issues carried into M1:
 | M2 ✅ | Six audio tracks + master, mic centred, A/V sync. Clips: 1 HEVC + 6 AAC (Master default), audio within ~10 ms of video. ~1.4 % CPU total, ~125 MB. Windows system sounds (no app process) are not in the System track. Possible optimisation: skip encoding silent tracks (AAC is about half the CPU) |
 | M3 ✅ | Tray (design icons), toast hidden from capture (`WDA_EXCLUDEFROMCAPTURE`), save sound, autostart (HKCU Run), single instance, game detection (foreground exe, `PROCESS_QUERY_LIMITED_INFORMATION` only), live RAM↔SSD buffer migration, HDD warning, recycle-bin cleanup with favourites. Apple Music audio comes from `AMPLibraryAgent.exe` |
 | M4 ✅ | CS2 GSI events -> clip policy -> auto clips (`_auto.mp4`), markers as MP4 chapters + sidecar `.json` |
-| M5 | UI: settings + library |
-| M6 | Editor: trim, track volumes, export presets (Discord ≤20 MB, YouTube, Original) |
+| M5 ✅ | UI (`streak-ui.exe`, Tauri 2 + Svelte 5): status strip, all settings, clip library (thumbnails, hover preview, badges, favourites, live updates). V2 "Frost" theme default (Photon/Ember selectable). Recorder ↔ UI over `\\.\pipe\streak` (`streak-core::ipc`) |
+| M6 | Editor: trim, track volumes, export presets (Discord ≤20 MB, Nitro Basic ≤50 MB, YouTube, Original). Preview: `<video>` + WebAudio per track from remuxed `.m4a`s. Export and remux run the bundled `ffmpeg.exe` (LGPL build, shipped next to the exes) as a child process: decode → trim → amix with track gains → `h264_amf`/`hevc_amf`; "Original" = stream-copy cut that keeps all tracks |
 | Later | Fortnite auto-detection, KeyFraps layer, exclusive fullscreen, NVENC/QSV + release for friends, noise suppression |

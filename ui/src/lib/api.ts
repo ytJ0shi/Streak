@@ -1,4 +1,5 @@
-import { invoke } from "@tauri-apps/api/core";
+import { invoke, convertFileSrc } from "@tauri-apps/api/core";
+import { listen } from "@tauri-apps/api/event";
 
 export type EventAction = "Off" | "Marker" | "AutoSave";
 export type Config = {
@@ -52,3 +53,46 @@ export const deleteClip = (name: string) => invoke<void>("delete_clip", { name }
 export const revealClip = (name: string) => invoke<void>("reveal_clip", { name });
 export const openClipsFolder = () => invoke<void>("open_clips_folder");
 export const storageUsage = () => invoke<StorageUsage>("storage_usage");
+
+// ---- Editor (M6) ----
+export type EditorTrack = { index: number; title: string; filePath: string; peaks: number[] };
+export type EditorInfo = {
+  name: string; path: string; durationS: number; width: number; height: number; fps: number; videoCodec: string;
+  videoUrlPath: string; tracks: EditorTrack[]; markers: { kind: string; t: number }[];
+};
+export type Preset = "discord" | "discordNitro" | "youtube" | "original";
+export type ExportReq = { name: string; inS: number; outS: number; preset: Preset; tracks: { index: number; gain: number; muted: boolean }[] };
+export type ExportEstimate = { sizeBytes: number; width: number; height: number; fps: number; videoKbps: number; codec: string };
+export type ExportEvent =
+  | { type: "progress"; jobId: string; progress: number; etaS: number }
+  | { type: "done"; jobId: string; path: string; sizeBytes: number }
+  | { type: "error"; jobId: string; message: string };
+
+// Outside Tauri (plain Vite dev server) the editor commands are served by lib/editorMock.ts.
+const inTauri = typeof window !== "undefined" && "__TAURI_INTERNALS__" in window;
+async function call<T>(cmd: string, args?: Record<string, unknown>): Promise<T> {
+  if (!inTauri && import.meta.env.DEV) return (await import("./editorMock")).mockCall<T>(cmd, args);
+  return invoke<T>(cmd, args);
+}
+export const fileUrl = (p: string) => (inTauri ? convertFileSrc(p) : p);
+export const editorOpen = (name: string) => call<EditorInfo>("editor_open", { name });
+export const exportEstimate = (req: ExportReq) => call<ExportEstimate>("export_estimate", { req });
+export const exportStart = (req: ExportReq) => call<string>("export_start", { req });
+export const exportCancel = (jobId: string) => call<void>("export_cancel", { jobId });
+export const copyFileToClipboard = (path: string) => call<void>("copy_file_to_clipboard", { path });
+export const revealPath = (path: string) => call<void>("reveal_path", { path });
+
+/** Subscribe to export-progress / export-done / export-error; returns an unsubscribe function. */
+export function onExportEvent(cb: (e: ExportEvent) => void): () => void {
+  if (!inTauri && import.meta.env.DEV) {
+    const h = (e: Event) => cb((e as CustomEvent<ExportEvent>).detail);
+    window.addEventListener("mock-export", h);
+    return () => window.removeEventListener("mock-export", h);
+  }
+  const subs = [
+    listen<{ jobId: string; progress: number; etaS: number }>("export-progress", (e) => cb({ type: "progress", ...e.payload })),
+    listen<{ jobId: string; path: string; sizeBytes: number }>("export-done", (e) => cb({ type: "done", ...e.payload })),
+    listen<{ jobId: string; message: string }>("export-error", (e) => cb({ type: "error", ...e.payload })),
+  ];
+  return () => subs.forEach((s) => s.then((f) => f()));
+}

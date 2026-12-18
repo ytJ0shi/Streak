@@ -80,7 +80,7 @@ pub struct Library {
 
 const MAX_THUMB_JOBS: usize = 2;
 
-fn clips_dir() -> Result<PathBuf, String> {
+pub(crate) fn clips_dir() -> Result<PathBuf, String> {
     let cfg = Config::load_or_create_at(&crate::config_path()?).map_err(|e| format!("{e:#}"))?;
     Ok(cfg.resolved_clips_dir())
 }
@@ -90,7 +90,7 @@ fn meta_dir(dir: &Path) -> PathBuf {
 }
 
 /// Accepts only plain `Streak_*.mp4` file names (no separators).
-fn valid_name(name: &str) -> Result<(), String> {
+pub(crate) fn valid_name(name: &str) -> Result<(), String> {
     let ok = Path::new(name).file_name().is_some_and(|f| f == name)
         && name.starts_with("Streak_")
         && name.ends_with(".mp4");
@@ -101,7 +101,7 @@ fn valid_name(name: &str) -> Result<(), String> {
     }
 }
 
-fn mtime_ms(m: &std::fs::Metadata) -> u64 {
+pub(crate) fn mtime_ms(m: &std::fs::Metadata) -> u64 {
     m.modified()
         .ok()
         .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
@@ -122,6 +122,20 @@ fn parse_name(name: &str) -> (String, bool) {
         stem
     };
     (tag.replace('_', " "), auto)
+}
+
+pub(crate) fn sidecar_markers(clip: &Path) -> Vec<crate::editor::EditorMarker> {
+    std::fs::read_to_string(clip.with_extension("json"))
+        .ok()
+        .and_then(|s| serde_json::from_str::<Sidecar>(&s).ok())
+        .unwrap_or_default()
+        .markers
+        .into_iter()
+        .map(|m| crate::editor::EditorMarker {
+            kind: m.kind,
+            t: m.t,
+        })
+        .collect()
 }
 
 fn load_index(dir: &Path) -> HashMap<String, Cached> {
@@ -321,6 +335,7 @@ pub async fn delete_clip(app: AppHandle, name: String) -> Result<(), String> {
         cleanup::recycle(&clip).map_err(|e| e.to_string())?;
         let _ = std::fs::remove_file(clip.with_extension("json"));
         let _ = std::fs::remove_file(meta_dir(&dir).join("thumbs").join(format!("{name}.jpg")));
+        let _ = std::fs::remove_dir_all(crate::editor::cache_dir(&dir, &name));
         let lib = app.state::<Library>();
         let _g = lib.index_lock.lock().unwrap_or_else(|e| e.into_inner());
         let favs: Vec<String> = cleanup::load_favorites(&dir)
