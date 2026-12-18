@@ -5,7 +5,7 @@
   import ClipCard from "../lib/ClipCard.svelte";
   import { listClips, setFavorite, deleteClip, revealClip, openClipsFolder, storageUsage, type Clip, type StorageUsage } from "../lib/api";
 
-  let { onsettings }: { onsettings: () => void } = $props();
+  let { onsettings, onedit }: { onsettings: () => void; onedit: (name: string) => void } = $props();
 
   let clips = $state<Clip[]>([]);
   let usage = $state<StorageUsage | null>(null);
@@ -108,6 +108,7 @@
         <div class="cgrid">
           {#each visible as c (c.name)}
             <ClipCard {c}
+              onopen={() => onedit(c.name)}
               ontoggle={() => toggleFav(c)}
               ondelete={() => (confirm = c)}
               oncontext={(e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); menu = { x: Math.min(e.clientX, innerWidth - 200), y: Math.min(e.clientY, innerHeight - 170), clip: c }; }} />
@@ -138,7 +139,7 @@
 {#if menu}
   {@const m = menu}
   <div class="ctx glass strong" style="left:{m.x}px;top:{m.y}px" role="menu" tabindex="-1">
-    <button disabled title="Available with the editor (M6)"><Icon n="trim" size={15} />Open in editor</button>
+    <button onclick={() => onedit(m.clip.name)}><Icon n="trim" size={15} />Open in editor</button>
     <button onclick={() => revealClip(m.clip.name)}><Icon n="folder" size={15} />Show in folder</button>
     <button onclick={() => toggleFav(m.clip)}><Icon n="star" size={15} />{m.clip.favorite ? "Remove favorite" : "Favorite"}</button>
     <div class="sep"></div>

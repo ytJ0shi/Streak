@@ -3,7 +3,7 @@
   import Icon from "./Icon.svelte";
   import { thumbnail, type Clip } from "./api";
 
-  let { c, ontoggle, ondelete, oncontext }: { c: Clip; ontoggle: () => void; ondelete: () => void; oncontext: (e: MouseEvent) => void } = $props();
+  let { c, ontoggle, ondelete, oncontext, onopen }: { c: Clip; ontoggle: () => void; ondelete: () => void; oncontext: (e: MouseEvent) => void; onopen: () => void } = $props();
 
   let el = $state<HTMLElement | null>(null);
   let thumb = $state("");
@@ -43,12 +43,13 @@
   function enter() { timer = setTimeout(() => (preview = true), 350); }
   function leave() { clearTimeout(timer); preview = false; }
   function key(e: KeyboardEvent) {
-    if (e.key === "Delete") { e.preventDefault(); ondelete(); }
+    if (e.key === "Enter") { e.preventDefault(); onopen(); }
+    else if (e.key === "Delete") { e.preventDefault(); ondelete(); }
     else if (e.key === "ContextMenu") { oncontext(new MouseEvent("contextmenu", { clientX: el!.getBoundingClientRect().left + 20, clientY: el!.getBoundingClientRect().top + 20 })); }
   }
 </script>
 
-<div class="clip" bind:this={el} role="button" tabindex="0" onmouseenter={enter} onmouseleave={leave} oncontextmenu={oncontext} onkeydown={key}>
+<div class="clip" bind:this={el} role="button" tabindex="0" onmouseenter={enter} onmouseleave={leave} oncontextmenu={oncontext} onkeydown={key} ondblclick={onopen}>
   <div class="thumb">
     {#if thumb}<img class="art" src={thumb} alt="" style="object-fit:cover" draggable="false" />{:else}<div class="skel art"></div>{/if}
     {#if preview}<!-- svelte-ignore a11y_media_has_caption --><video class="art" src={convertFileSrc(c.path)} muted autoplay loop playsinline style="object-fit:cover"></video>{/if}
