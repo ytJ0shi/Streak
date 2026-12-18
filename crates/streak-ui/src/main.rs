@@ -19,6 +19,17 @@ use tauri::{Manager, WebviewWindow};
 struct UiSettings {
     /// `"none"` (default), `"mica"` or `"acrylic"`.
     window_effect: String,
+    /// `"frost"` (default), `"photon"` or `"ember"`.
+    theme: String,
+}
+
+fn sanitize(s: &mut UiSettings) {
+    if !matches!(s.window_effect.as_str(), "mica" | "acrylic") {
+        s.window_effect = "none".into();
+    }
+    if !matches!(s.theme.as_str(), "photon" | "ember") {
+        s.theme = "frost".into();
+    }
 }
 
 fn ui_path() -> Option<PathBuf> {
@@ -34,9 +45,7 @@ fn load_ui_settings() -> UiSettings {
         .and_then(|p| std::fs::read_to_string(p).ok())
         .and_then(|t| serde_json::from_str(&t).ok())
         .unwrap_or_default();
-    if !matches!(s.window_effect.as_str(), "mica" | "acrylic") {
-        s.window_effect = "none".into();
-    }
+    sanitize(&mut s);
     s
 }
 
@@ -72,9 +81,7 @@ fn get_ui_settings() -> UiSettings {
 #[tauri::command]
 fn set_ui_settings(win: WebviewWindow, settings: UiSettings) -> Result<UiSettings, String> {
     let mut s = settings;
-    if !matches!(s.window_effect.as_str(), "mica" | "acrylic") {
-        s.window_effect = "none".into();
-    }
+    sanitize(&mut s);
     let p = ui_path().ok_or("APPDATA is not set")?;
     if let Some(d) = p.parent() {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;

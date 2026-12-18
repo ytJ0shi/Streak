@@ -22,6 +22,8 @@ export type Status = {
 export type Monitor = { index: number; name: string; width: number; height: number; refresh_hz: number; primary: boolean };
 export type Estimate = { video_kbps: number; total_kbps: number; mb_per_min: number; buffer_ram_mb: number; clip30_mb: number; out_w: number; out_h: number };
 export type Effect = "none" | "mica" | "acrylic";
+export type Theme = "frost" | "photon" | "ember";
+export type UiSettings = { window_effect: Effect; theme: Theme };
 
 type Req = { type: "status" } | { type: "reload_config" } | { type: "save_clip" } | { type: "set_paused"; paused: boolean };
 type Resp = ({ type: "status" } & Status) | { type: "ok" } | { type: "error"; message: string };
@@ -34,8 +36,8 @@ export const estimate = (config: Config, nativeW: number, nativeH: number) =>
 export const listMonitors = () => invoke<Monitor[]>("list_monitors");
 export const listRunningApps = () => invoke<string[]>("list_running_apps");
 export const startRecorder = () => invoke<void>("start_recorder");
-export const getUiSettings = () => invoke<{ window_effect: Effect }>("get_ui_settings");
-export const setUiSettings = (window_effect: Effect) => invoke<{ window_effect: Effect }>("set_ui_settings", { settings: { window_effect } });
+export const getUiSettings = () => invoke<UiSettings>("get_ui_settings");
+export const setUiSettings = (settings: UiSettings) => invoke<UiSettings>("set_ui_settings", { settings });
 
 export type Marker = { kind: string; count: number; t: number };
 export type Clip = {

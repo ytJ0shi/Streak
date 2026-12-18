@@ -48,3 +48,5 @@
 .opt.on .rd, .pre.on .rd { background: #fff; }
 .strip { filter: saturate(.2); }
 .grad-text { background: linear-gradient(#fff,#AEB9D1) text; -webkit-background-clip: text; color: transparent; }
+.mon.on .scr { border-color: #fff; box-shadow: 0 0 0 3px rgba(255,255,255,.14), 0 0 22px -2px rgba(200,215,245,.4); }
+.tb-l img { filter: grayscale(1) brightness(1.7); }

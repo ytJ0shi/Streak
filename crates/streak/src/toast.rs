@@ -465,15 +465,15 @@ unsafe fn render(toast: &Toast, scale: f32) -> Option<(HDC, HBITMAP, SIZE)> {
                 X: 0,
                 Y: (cy + ch) as i32,
             },
-            argb(240, 46, 48, 68),
-            argb(240, 24, 25, 38),
+            argb(244, 56, 60, 80),
+            argb(244, 26, 28, 40),
             WrapModeTileFlipXY,
             &mut body,
         );
         GdipFillPath(g, body.cast(), card);
         GdipDeleteBrush(body.cast());
         let mut pen: *mut GpPen = std::ptr::null_mut();
-        GdipCreatePen1(argb(48, 255, 255, 255), scale.max(1.0), UnitPixel, &mut pen);
+        GdipCreatePen1(argb(78, 255, 255, 255), scale.max(1.0), UnitPixel, &mut pen);
         GdipDrawPath(g, pen, card);
         GdipDeletePen(pen);
         GdipDeletePath(card);
@@ -482,40 +482,31 @@ unsafe fn render(toast: &Toast, scale: f32) -> Option<(HDC, HBITMAP, SIZE)> {
         let (tx, ty, tw) = (cx + s(12.0), cy + s(14.0), s(44.0));
         let tile = rounded(tx, ty, tw, tw, s(13.0));
         let (c1, c2) = match toast.kind {
-            Kind::Failed => (argb(255, 255, 90, 110), argb(255, 255, 140, 90)),
-            _ => (argb(255, 255, 79, 208), argb(255, 61, 227, 255)),
+            Kind::Failed => (argb(255, 255, 140, 150), argb(255, 238, 138, 147)),
+            _ => (argb(255, 255, 255, 255), argb(255, 213, 220, 235)),
         };
         let mut tb: *mut GpLineGradient = std::ptr::null_mut();
         GdipCreateLineBrushI(
             &Point {
-                X: tx as i32,
-                Y: (ty + tw) as i32,
+                X: 0,
+                Y: ty as i32,
             },
             &Point {
-                X: (tx + tw) as i32,
-                Y: ty as i32,
+                X: 0,
+                Y: (ty + tw) as i32,
             },
             c1,
             c2,
             WrapModeTileFlipXY,
             &mut tb,
         );
-        if toast.kind != Kind::Failed {
-            let blend = [
-                argb(255, 255, 79, 208),
-                argb(255, 124, 108, 255),
-                argb(255, 61, 227, 255),
-            ];
-            let pos = [0.0f32, 0.5, 1.0];
-            GdipSetLinePresetBlend(tb, blend.as_ptr(), pos.as_ptr(), 3);
-        }
         GdipFillPath(g, tb.cast(), tile);
         GdipDeleteBrush(tb.cast());
         GdipDeletePath(tile);
 
         // Glyph in the tile (dark ink).
         let mut gp: *mut GpPen = std::ptr::null_mut();
-        GdipCreatePen1(argb(255, 12, 13, 22), s(3.0), UnitPixel, &mut gp);
+        GdipCreatePen1(argb(255, 11, 14, 22), s(3.0), UnitPixel, &mut gp);
         GdipSetPenStartCap(gp, LineCapRound);
         GdipSetPenEndCap(gp, LineCapRound);
         GdipSetPenLineJoin(gp, LineJoinRound);
