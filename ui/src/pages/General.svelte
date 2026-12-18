@@ -32,6 +32,8 @@
   <Card title="Feedback" tight>
     <div class="row-set"><div class="tx"><b>Save sound</b><span>Short click when a clip is saved</span></div><Toggle bind:checked={cfg.general.save_sound} label="Save sound" /></div>
     <div class="row-set"><div class="tx"><b>Show “Clip saved” toast</b><span>Hidden from screen captures</span></div><Toggle bind:checked={cfg.general.toast} label="Toast" /></div>
+    <div class="row-set"><div class="tx"><b>Sound for auto clips</b><span>Play the save sound for automatic event clips</span></div><Toggle checked={cfg.general.auto_clip_sound ?? true} onchange={(v) => (cfg.general.auto_clip_sound = v)} label="Sound for auto clips" /></div>
+    <div class="row-set"><div class="tx"><b>Toast for auto clips</b><span>Show the toast for automatic event clips</span></div><Toggle checked={cfg.general.auto_clip_toast ?? true} onchange={(v) => (cfg.general.auto_clip_toast = v)} label="Toast for auto clips" /></div>
   </Card>
 </div>
 <Card title="Appearance" sub="Applied immediately, stored for this app only." tight>

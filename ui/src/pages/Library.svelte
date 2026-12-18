@@ -17,7 +17,39 @@
   let q = $state("");
   let limit = $state(60);
   let menu = $state<{ x: number; y: number; clip: Clip } | null>(null);
-  let confirm = $state<Clip | null>(null);
+  let confirm = $state<Clip[]>([]);
+  let sel = $state(new Set<string>());
+  let selectMode = $state(false);
+  let anchor = "";
+  const selecting = $derived(selectMode || sel.size > 0);
+  function clickCard(e: MouseEvent, c: Clip) {
+    if (!(selecting || e.ctrlKey || e.metaKey || e.shiftKey)) return;
+    const n = new Set(sel);
+    if (e.shiftKey && anchor) {
+      const a = shown.findIndex((x) => x.name === anchor), b = shown.findIndex((x) => x.name === c.name);
+      if (a >= 0 && b >= 0) for (let i = Math.min(a, b); i <= Math.max(a, b); i++) n.add(shown[i].name);
+    } else {
+      n.has(c.name) ? n.delete(c.name) : n.add(c.name);
+      anchor = c.name;
+    }
+    sel = n;
+  }
+  const clearSel = () => { sel = new Set(); selectMode = false; anchor = ""; };
+  const selClips = () => clips.filter((c) => sel.has(c.name));
+  const askDelete = (c: Clip) => (confirm = sel.has(c.name) && sel.size > 1 ? selClips() : [c]);
+  async function favSel() {
+    const list = selClips();
+    const on = !list.every((c) => c.favorite);
+    for (const c of list) if (c.favorite !== on) { c.favorite = on; try { await setFavorite(c.name, on); } catch (e) { c.favorite = !on; error = String(e); } }
+  }
+  function onkey(e: KeyboardEvent) {
+    const t = e.target as HTMLElement | null;
+    if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) return;
+    if (confirm.length) return;
+    if (e.key === "Escape" && selecting) { clearSel(); }
+    else if (e.key === "Delete" && sel.size) { e.preventDefault(); confirm = selClips(); }
+    else if ((e.key === "a" || e.key === "A") && e.ctrlKey && selecting) { e.preventDefault(); sel = new Set(shown.map((c) => c.name)); }
+  }
 
   const games = $derived(["All", ...Array.from(new Set(clips.map((c) => c.game))).sort()]);
   const shown = $derived.by(() => {
@@ -64,9 +96,13 @@
     try { await setFavorite(c.name, c.favorite); } catch (e) { c.favorite = !c.favorite; error = String(e); }
   }
   async function doDelete() {
-    const c = confirm; confirm = null;
-    if (!c) return;
-    try { await deleteClip(c.name); clips = clips.filter((x) => x.name !== c.name); usage = await storageUsage(); } catch (e) { error = String(e); }
+    const list = confirm; confirm = [];
+    for (const c of list) {
+      try { await deleteClip(c.name); clips = clips.filter((x) => x.name !== c.name); sel.delete(c.name); } catch (e) { error = String(e); }
+    }
+    sel = new Set(sel);
+    if (!sel.size) selectMode = false;
+    try { usage = await storageUsage(); } catch { /* ignore */ }
   }
   const gb = (b: number) => (b / 1073741824).toFixed(b >= 10737418240 ? 0 : 1);
   const size = (b: number) => (b < 1073741824 ? `${Math.round(b / 1048576)} MB` : `${gb(b)} GB`);
@@ -77,6 +113,7 @@
   });
 </script>
 
+<svelte:window onkeydown={onkey} />
 <div class="col" style="flex:1;min-height:0;gap:12px">
   <div class="row" style="gap:10px;flex-wrap:wrap;padding:0 4px">
     <div class="field" style="width:240px"><Icon n="search" size={16} /><input placeholder="Search clips" bind:value={q} /></div>
@@ -84,10 +121,22 @@
       {#each games as g}<button class="chip {game === g ? 'on' : ''}" onclick={() => (game = g)}>{g}</button>{/each}
     </div>
     <div style="flex:1"></div>
+    <button class="chip {selecting ? 'on' : ''}" onclick={() => (selecting ? clearSel() : (selectMode = true))}><Icon n="check" size={14} />Select</button>
     <button class="chip {evOnly ? 'on' : ''}" onclick={() => (evOnly = !evOnly)}><Icon n="kill" size={14} />Has events</button>
     <button class="chip {favOnly ? 'on' : ''}" onclick={() => (favOnly = !favOnly)}><Icon n="star" size={14} />Favorites</button>
     <button class="btn sm ghost" onclick={() => openClipsFolder()}><Icon n="folder" size={14} />Open folder</button>
   </div>
+
+  {#if selecting}
+    <div class="glass md row" style="gap:10px;padding:8px 14px">
+      <b>{sel.size} selected</b>
+      <button class="btn sm ghost" onclick={() => (sel = sel.size === shown.length ? new Set() : new Set(shown.map((c) => c.name)))}>{sel.size === shown.length && shown.length ? "Select none" : "Select all"}</button>
+      <div style="flex:1"></div>
+      <button class="btn sm" disabled={!sel.size} onclick={favSel}><Icon n="star" size={14} />Favorite</button>
+      <button class="btn sm danger" disabled={!sel.size} onclick={() => (confirm = selClips())}><Icon n="trash" size={14} />Delete</button>
+      <button class="btn sm ghost" onclick={clearSel}>Done</button>
+    </div>
+  {/if}
 
   {#if error}<div class="note warn"><span>{error}</span></div>{/if}
 
@@ -107,10 +156,10 @@
       {:else}
         <div class="cgrid">
           {#each visible as c (c.name)}
-            <ClipCard {c}
+            <ClipCard {c} {selecting} selected={sel.has(c.name)} onclick={(e: MouseEvent) => clickCard(e, c)}
               onopen={() => onedit(c.name)}
               ontoggle={() => toggleFav(c)}
-              ondelete={() => (confirm = c)}
+              ondelete={() => askDelete(c)}
               oncontext={(e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); menu = { x: Math.min(e.clientX, innerWidth - 200), y: Math.min(e.clientY, innerHeight - 170), clip: c }; }} />
           {/each}
         </div>
@@ -143,18 +192,18 @@
     <button onclick={() => revealClip(m.clip.name)}><Icon n="folder" size={15} />Show in folder</button>
     <button onclick={() => toggleFav(m.clip)}><Icon n="star" size={15} />{m.clip.favorite ? "Remove favorite" : "Favorite"}</button>
     <div class="sep"></div>
-    <button class="del" onclick={() => (confirm = m.clip)}><Icon n="trash" size={15} />Delete</button>
+    <button class="del" onclick={() => askDelete(m.clip)}><Icon n="trash" size={15} />Delete</button>
   </div>
 {/if}
 
-{#if confirm}
+{#if confirm.length}
   {@const c = confirm}
-  <div class="scrim" role="presentation" onclick={() => (confirm = null)} onkeydown={(e) => e.key === "Escape" && (confirm = null)}>
+  <div class="scrim" role="presentation" onclick={() => (confirm = [])} onkeydown={(e) => e.key === "Escape" && (confirm = [])}>
     <div class="glass strong dlg" role="dialog" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
-      <h2 class="h2">Delete this clip?</h2>
-      <div class="sub" style="margin:6px 0 16px;word-break:break-all">{c.name} moves to the Recycle Bin.</div>
+      <h2 class="h2">Delete {c.length > 1 ? `${c.length} clips` : "this clip"}?</h2>
+      <div class="sub" style="margin:6px 0 16px;word-break:break-all">{c.length > 1 ? `${c.length} clips move` : `${c[0].name} moves`} to the Recycle Bin.</div>
       <div class="row" style="gap:8px;justify-content:flex-end">
-        <button class="btn" onclick={() => (confirm = null)}>Cancel</button>
+        <button class="btn" onclick={() => (confirm = [])}>Cancel</button>
         <!-- svelte-ignore a11y_autofocus -->
         <button class="btn danger" autofocus onclick={doDelete}><Icon n="trash" size={15} />Delete</button>
       </div>

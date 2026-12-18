@@ -47,3 +47,10 @@ html.no-lg{--glass-blur:blur(24px) saturate(165%);--glass-blur-strong:blur(40px)
 .err{color:var(--danger);font-size:12px}
 select.select{appearance:none;-webkit-appearance:none}
 select.select option{background:#171822;color:#F5F6FB}
+
+/* Nav indicator centered on the pill for any item height. */
+.nav.on::before{top:50%;height:16px;transform:translateY(-50%)}
+/* Gradient pills: paint under the transparent border (no tiled seam at the rounded ends) and keep the glow out of the backdrop. */
+.sw{background-origin:border-box;background-repeat:no-repeat;backdrop-filter:none;-webkit-backdrop-filter:none;background-clip:border-box}
+.sw:checked{background-origin:border-box;background-size:100% 100%}
+.opt.on .rd{background-origin:border-box;background-repeat:no-repeat}

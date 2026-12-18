@@ -94,6 +94,17 @@ pub fn exe_matches(list: &[String], exe: &str) -> bool {
     })
 }
 
+/// Channel selection for stereo microphones (audio interfaces often feed one input only).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum MicChannel {
+    #[default]
+    Auto,
+    Left,
+    Right,
+    Mix,
+}
+
 /// Audio capture settings: which executables feed which track.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
@@ -107,6 +118,10 @@ pub struct AudioConfig {
     pub mic_enabled: bool,
     /// Friendly name of the capture device; `None` = default capture device.
     pub mic_device: Option<String>,
+    /// Which channel of a stereo capture device carries the mic: "auto" (loudest), "left", "right" or "mix".
+    pub mic_channel: MicChannel,
+    /// Extra mic gain in dB (clamped to -20..=20).
+    pub mic_gain_db: f32,
     /// AAC bitrate per track in kbit/s (64..=320).
     pub bitrate_kbps: u32,
 }
@@ -121,6 +136,8 @@ impl Default for AudioConfig {
             music_apps: v(&["Spotify.exe", "AppleMusic.exe", "AMPLibraryAgent.exe"]),
             mic_enabled: true,
             mic_device: None,
+            mic_channel: MicChannel::Auto,
+            mic_gain_db: 0.0,
             bitrate_kbps: 160,
         }
     }
@@ -288,6 +305,10 @@ pub struct GeneralConfig {
     pub save_sound: bool,
     /// Show a toast when a clip is saved.
     pub toast: bool,
+    /// Same as `save_sound` for clips saved automatically from game events.
+    pub auto_clip_sound: bool,
+    /// Same as `toast` for automatically saved clips.
+    pub auto_clip_toast: bool,
 }
 
 impl Default for GeneralConfig {
@@ -296,6 +317,8 @@ impl Default for GeneralConfig {
             autostart: true,
             save_sound: true,
             toast: true,
+            auto_clip_sound: true,
+            auto_clip_toast: true,
         }
     }
 }

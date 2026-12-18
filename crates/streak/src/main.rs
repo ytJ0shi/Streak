@@ -546,7 +546,11 @@ impl Supervisor {
     /// Records that the running pipeline (or a start attempt) failed and schedules the next attempt.
     fn note_failure(&mut self) {
         let now = Instant::now();
-        if self.started.take().is_some_and(|t| t.elapsed() > STABLE_AFTER) {
+        if self
+            .started
+            .take()
+            .is_some_and(|t| t.elapsed() > STABLE_AFTER)
+        {
             self.failures = 0;
         }
         let d = BACKOFF[self.failures.min(BACKOFF.len() - 1)];
@@ -734,7 +738,7 @@ fn main() -> Result<()> {
         toast::notify_running_instance();
         return Ok(());
     }
-    let _log_guard = streak_core::logging::init("streak", sys::has_console())?;
+    let _log_guard = streak_core::logging::init("recorder", sys::has_console())?;
     let mut cfg = load_config()?;
     let config_path = std::env::var_os("STREAK_CONFIG")
         .map(PathBuf::from)
@@ -1294,10 +1298,15 @@ fn main() -> Result<()> {
                     mib,
                 } => {
                     last_clip = Some(path.clone());
-                    if cfg.general.save_sound {
+                    let (play_sound, show_toast) = if auto.is_some() {
+                        (cfg.general.auto_clip_sound, cfg.general.auto_clip_toast)
+                    } else {
+                        (cfg.general.save_sound, cfg.general.toast)
+                    };
+                    if play_sound {
                         sound::play_save();
                     }
-                    if cfg.general.toast {
+                    if show_toast {
                         toasts.show(
                             toast::Toast {
                                 open: Some(path),

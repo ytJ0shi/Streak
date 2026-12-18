@@ -196,6 +196,13 @@ fn list_monitors() -> Vec<sys::Monitor> {
 }
 
 #[tauri::command]
+async fn monitor_thumbnail(index: u32) -> Result<String, String> {
+    tauri::async_runtime::spawn_blocking(move || sys::monitor_thumbnail(index))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
 fn list_running_apps() -> Vec<String> {
     sys::running_apps()
 }
@@ -259,6 +266,7 @@ fn main() {
             ipc_request,
             estimate,
             list_monitors,
+            monitor_thumbnail,
             list_running_apps,
             start_recorder,
             take_pending_open,

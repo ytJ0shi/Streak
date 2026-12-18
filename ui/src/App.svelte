@@ -59,7 +59,7 @@
         {/each}
       {/if}
       <div style="flex:1"></div>
-      <div class="sub" style="padding:6px 10px;font-size:11px">Streak 0.1.0</div>
+      <div class="sub" style="padding:6px 10px;font-size:11px">Streak {__APP_VERSION__}</div>
     </aside>
     <main class="col" style="flex:1;gap:12px;padding-top:2px;min-height:0">
       {#if route !== "editor"}<StatusStrip />{/if}

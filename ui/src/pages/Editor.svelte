@@ -104,7 +104,12 @@
     stopSources();
     if (video) cur = video.currentTime;
   }
-  const toggle = () => (playing ? pause() : play());
+  let flash = $state(false);
+  let flashT: ReturnType<typeof setTimeout> | undefined;
+  const toggle = () => {
+    flash = true; clearTimeout(flashT); flashT = setTimeout(() => (flash = false), 600);
+    playing ? pause() : play();
+  };
   function seek(t: number) {
     if (!video) return;
     t = Math.max(0, Math.min(dur, t));
@@ -112,7 +117,7 @@
     cur = t;
     if (playing) startSources(t);
   }
-  const step = (d: number) => { pause(); seek(cur + d / (info?.fps || 30)); };
+  const step = (d: number) => { flash = false; pause(); seek(cur + d / (info?.fps || 30)); };
 
   // ---- open / persistence ----
   onMount(async () => {
@@ -316,7 +321,7 @@
           <video bind:this={video} muted playsinline preload="auto" onclick={toggle}
             onseeked={() => { if (video && !playing) cur = video.currentTime; }}
             onended={() => { if (loop) { seek(inS); play(); } else pause(); }}></video>
-          {#if !playing}<button class="bigplay" aria-label="Play" onclick={toggle}><Icon n="play" size={26} /></button>{/if}
+          <div class="bigplay" class:show={flash} aria-hidden="true"><Icon n={playing ? "play" : "pause"} size={26} /></div>
         </div>
 
         <div class="glass md row transport">
@@ -348,7 +353,7 @@
               <div class="sel" style="left:{pct(inS)}%;width:{pct(outS) - pct(inS)}%"></div>
               {#each info.markers as m}
                 <button class="mk" style="left:{pct(m.t)}%" title="{m.kind} · {fmt(m.t)}" aria-label={m.kind}
-                  onpointerdown={(e) => e.stopPropagation()} onclick={() => seek(m.t - 2)}><Icon n={MK[m.kind] ?? "flag"} size={13} /></button>
+                  onpointerdown={(e) => e.stopPropagation()} onclick={() => seek(m.t - 1)}><Icon n={MK[m.kind] ?? "flag"} size={13} /></button>
               {/each}
             </div>
             {#each lanes as l (l.index)}
@@ -425,7 +430,8 @@
   .vid { position: relative; flex: 1; min-height: 160px; border-radius: 14px; overflow: hidden; background: #05060a; border: 1px solid var(--line-2); }
   .vid video { width: 100%; height: 100%; object-fit: contain; display: block; background: #05060a; }
   .bigplay { position: absolute; inset: 0; margin: auto; width: 64px; height: 64px; border-radius: 50%; border: 1px solid rgba(255,255,255,.4); background: rgba(10,12,18,.55); color: #fff; display: grid; place-items: center; cursor: default; }
-  .bigplay:hover { background: rgba(10,12,18,.75); }
+  .bigplay { opacity: 0; pointer-events: none; transition: opacity .35s ease-out; }
+  .bigplay.show { opacity: 1; transition: none; }
   .transport { gap: 8px; padding: 8px 12px; flex: none; }
   .playbtn { width: 40px; height: 40px; padding: 0; border-radius: 50%; display: grid; place-items: center; }
   .tm { font-size: 14px; min-width: 130px; margin-left: 4px; }

@@ -187,6 +187,8 @@ pub(crate) fn run(cfg: AudioConfig, shared: Arc<Shared>, stop: Arc<AtomicBool>) 
                 match spawn(
                     SourceKind::Mic {
                         device: cfg.mic_device.clone(),
+                        channel: cfg.mic_channel,
+                        gain_db: cfg.mic_gain_db.clamp(-20.0, 20.0),
                     },
                     Track::Mic,
                     shared.clone(),

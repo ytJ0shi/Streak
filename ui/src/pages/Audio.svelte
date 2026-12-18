@@ -28,6 +28,8 @@
   }
   const remove = (k: Key, e: string) => (cfg.audio[k] = cfg.audio[k].filter((x) => x !== e));
   const suggestions = $derived(running.filter((r) => r.toLowerCase().includes(draft.toLowerCase())).slice(0, 60));
+  const CHANNELS: ["auto" | "left" | "right" | "mix", string][] = [["auto", "Auto"], ["left", "Left"], ["right", "Right"], ["mix", "Mix"]];
+  const gain = $derived(cfg.audio.mic_gain_db ?? 0);
   const barPct = $derived(((cfg.audio.bitrate_kbps - 64) / (320 - 64)) * 100);
 </script>
 <Head title="Audio" sub="Map apps to tracks and set up your microphone." />
@@ -69,6 +71,16 @@
     <label class="field"><Icon n="mic" size={16} /><input placeholder="Default capture device" value={cfg.audio.mic_device ?? ""} oninput={(e) => (cfg.audio.mic_device = e.currentTarget.value.trim() || null)} aria-label="Microphone device" /></label>
     <div class="sub" style="margin-top:6px;font-size:11.5px">Friendly device name as shown in Windows sound settings. Empty uses the default.</div>
   </Card>
+  <Card title="Microphone channel & gain">
+    <div class="lbl" style="margin-bottom:8px">Channel</div>
+    <div class="seg full">{#each CHANNELS as [id, label]}<button class:on={(cfg.audio.mic_channel ?? "auto") === id} onclick={() => (cfg.audio.mic_channel = id)}>{label}</button>{/each}</div>
+    <div class="sub" style="margin:6px 0 12px;font-size:11.5px">Auto picks the louder channel. Use Left or Right if your interface records the mic on one side only.</div>
+    <div class="row" style="justify-content:space-between;align-items:baseline"><span class="lbl">Gain</span><span class="num" style="font-size:18px;font-weight:700">{gain > 0 ? "+" : ""}{gain} dB</span></div>
+    <input class="rng" type="range" min="-20" max="20" step="1" aria-label="Mic gain" value={gain} oninput={(e) => (cfg.audio.mic_gain_db = +e.currentTarget.value)} style="--v:{((gain + 20) / 40) * 100}%" />
+    <div class="ticks"><span>−20</span><span>0</span><span>+20</span></div>
+  </Card>
+</div>
+<div class="grid2">
   <Card title="Quality">
     <div class="row" style="justify-content:space-between;align-items:baseline"><span class="lbl">AAC bitrate per track</span><span class="num" style="font-size:18px;font-weight:700">{cfg.audio.bitrate_kbps} kbps</span></div>
     <input class="rng" type="range" min="64" max="320" step="16" aria-label="Audio bitrate" bind:value={cfg.audio.bitrate_kbps} style="--v:{barPct}%" />
