@@ -226,11 +226,19 @@ fn add_chapters(
     let mut list: Vec<&Chapter> = chapters.iter().filter(|c| c.ts_us >= t0).collect();
     list.sort_by_key(|c| c.ts_us);
     let end_ms = (end_us / 1000).max(1);
-    for (i, c) in list.iter().enumerate() {
-        let start = (c.ts_us - t0) / 1000;
-        let next = list.get(i + 1).map_or(end_ms, |n| (n.ts_us - t0) / 1000);
-        let end = next.max(start + 1);
-        let title = CString::new(c.title.as_str())?;
+    // (start_ms, title). MP4 players treat the first chapter as starting at 0, so when the first real
+    // marker is later, an untitled chapter 0 keeps the marker at its real time.
+    let mut items: Vec<(i64, &str)> = list
+        .iter()
+        .map(|c| ((c.ts_us - t0) / 1000, c.title.as_str()))
+        .collect();
+    if items.first().is_some_and(|(t, _)| *t > 0) {
+        items.insert(0, (0, ""));
+    }
+    for (i, (start, title)) in items.iter().enumerate() {
+        let start = *start;
+        let end = items.get(i + 1).map_or(end_ms, |n| n.0).max(start + 1);
+        let title = CString::new(*title)?;
         // SAFETY: the chapter is allocated with av_mallocz and owned by the format context afterwards
         // (freed by avformat_free_context); `chapters`/`nb_chapters` are updated via av_dynarray_add.
         unsafe {

@@ -8,7 +8,7 @@
   import Settings from "./pages/Settings.svelte";
   import Editor from "./pages/Editor.svelte";
   import { loadConfig, refreshStatus } from "./lib/state.svelte";
-  import { getUiSettings, type Effect } from "./lib/api";
+  import { getUiSettings, takePendingOpen, onOpenClip, type Effect } from "./lib/api";
   import { applyTheme } from "./lib/theme";
 
   let route = $state<"library" | "settings" | "editor">("library");
@@ -27,10 +27,13 @@
     getUiSettings().then((s) => { fx = s.window_effect; applyTheme(s.theme); }).catch(() => {});
     const mockClip = import.meta.env.DEV && !("__TAURI_INTERNALS__" in window) ? new URLSearchParams(location.search).get("editor") : null;
     if (mockClip) { editing = mockClip; route = "editor"; } // dev-only: open the editor against lib/editorMock.ts
+    const openClip = (n: string) => { editing = n; route = "editor"; };
+    takePendingOpen().then((n) => { if (n) openClip(n); }).catch(() => {});
+    const unlisten = onOpenClip((n) => { openClip(n); takePendingOpen().catch(() => {}); });
     loadConfig();
     refreshStatus();
     const t = setInterval(() => { if (!document.hidden) refreshStatus(); }, 2000);
-    return () => clearInterval(t);
+    return () => { clearInterval(t); unlisten.then((u) => u()).catch(() => {}); };
   });
 </script>
 

@@ -195,6 +195,7 @@ pub fn open_clip(clips: &Path, name: &str) -> Result<EditorClip> {
 #[tauri::command]
 pub async fn editor_open(app: AppHandle, name: String) -> Result<EditorClip, String> {
     library::valid_name(&name)?;
+    tracing::info!("editor opening {name}");
     let dir = library::clips_dir()?;
     let cache = cache_dir(&dir, &name);
     let _ = std::fs::create_dir_all(&cache);

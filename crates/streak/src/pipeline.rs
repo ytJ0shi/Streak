@@ -192,6 +192,9 @@ impl Pipeline {
 
     /// Error that ended the pipeline, if any.
     pub fn failure(&self) -> Option<String> {
+        if let Some(e) = self.session.device_removed() {
+            return Some(e);
+        }
         if let Some(e) = self.session.error() {
             return Some(format!("capture: {e}"));
         }

@@ -164,7 +164,7 @@ fn plan(req: &ExportRequest, src: &Source) -> Plan {
                 width: w,
                 height: h,
                 fps,
-                video_kbps: (src_kbps * 2.0).clamp(2000.0, 80_000.0) as u32,
+                video_kbps: (src_kbps * 1.5).clamp(2000.0, 60_000.0) as u32,
                 h265: true,
                 copy: false,
             }

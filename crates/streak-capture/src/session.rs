@@ -217,6 +217,13 @@ impl CaptureSession {
             .unwrap_or_else(|e| e.into_inner())
             .clone()
     }
+    /// Reason string if the D3D11 device was removed/reset (GPU driver reset, TDR, adapter unplugged).
+    pub fn device_removed(&self) -> Option<String> {
+        // SAFETY: simple query on a live device.
+        unsafe { self.gpu.device.GetDeviceRemovedReason() }
+            .err()
+            .map(|e| format!("DXGI device removed: {e}"))
+    }
     /// `true` while the pacing thread is running.
     pub fn is_running(&self) -> bool {
         self.thread.as_ref().is_some_and(|t| !t.is_finished())

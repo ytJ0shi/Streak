@@ -72,4 +72,5 @@ Known issues carried into M1:
 | M4 ✅ | CS2 GSI events -> clip policy -> auto clips (`_auto.mp4`), markers as MP4 chapters + sidecar `.json` |
 | M5 ✅ | UI (`streak-ui.exe`, Tauri 2 + Svelte 5): status strip, all settings, clip library (thumbnails, hover preview, badges, favourites, live updates). V2 "Frost" theme default (Photon/Ember selectable). Recorder ↔ UI over `\\.\pipe\streak` (`streak-core::ipc`) |
 | M6 ✅ | Editor: trim, track volumes, export presets (Discord ≤20 MB, Nitro Basic ≤50 MB, YouTube, Original). Preview: `<video>` + WebAudio per track from remuxed `.m4a`s. Export and remux run the bundled `ffmpeg.exe` (LGPL build, shipped next to the exes) as a child process: decode → trim → amix with track gains → `h264_amf`/`hevc_amf`; "Original" = stream-copy cut that keeps all tracks |
+| M7 ✅ | V1 polish: per-user NSIS installer (Tauri bundler, user picks drive; ships `streak.exe`, `streak-ui.exe`, FFmpeg DLLs + `ffmpeg.exe`; clean uninstall), log files + crash resilience, toast/tray → open the clip in the editor, known nits |
 | Later | Fortnite auto-detection, KeyFraps layer, exclusive fullscreen, NVENC/QSV + release for friends, noise suppression |

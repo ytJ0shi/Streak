@@ -14,7 +14,36 @@ use std::path::PathBuf;
 use streak_core::config::Config;
 use streak_core::ipc::{Request, Response};
 use tauri::window::{Color, Effect, EffectsBuilder};
-use tauri::{Manager, WebviewWindow};
+use std::sync::Mutex;
+use tauri::{Emitter, Manager, WebviewWindow};
+
+/// Clip name requested via `--open` that the frontend has not picked up yet.
+#[derive(Default)]
+struct PendingOpen(Mutex<Option<String>>);
+
+/// Value of `--open <clip path or name>` as a bare clip file name.
+fn open_arg(args: &[String]) -> Option<String> {
+    let i = args.iter().position(|a| a == "--open")?;
+    PathBuf::from(args.get(i + 1)?)
+        .file_name()
+        .map(|f| f.to_string_lossy().into_owned())
+}
+
+/// Remembers the requested clip and tells a running frontend to show it.
+fn request_open(app: &tauri::AppHandle, args: &[String]) {
+    let Some(name) = open_arg(args) else { return };
+    tracing::info!("open requested: {name}");
+    *app.state::<PendingOpen>()
+        .0
+        .lock()
+        .unwrap_or_else(|e| e.into_inner()) = Some(name.clone());
+    let _ = app.emit("open-clip", name);
+}
+
+#[tauri::command]
+fn take_pending_open(state: tauri::State<PendingOpen>) -> Option<String> {
+    state.0.lock().unwrap_or_else(|e| e.into_inner()).take()
+}
 
 /// UI-only settings, stored in `%APPDATA%\Streak\ui.json`.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
@@ -197,8 +226,14 @@ fn main() {
         }
         return;
     }
+    let console = cfg!(debug_assertions);
+    let _log_guard = streak_core::logging::init("streak-ui", console)
+        .map_err(|e| eprintln!("logging unavailable: {e:#}"))
+        .ok();
+    tracing::info!("Streak UI starting");
     tauri::Builder::default()
-        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+        .plugin(tauri_plugin_single_instance::init(|app, args, _cwd| {
+            request_open(app, &args);
             if let Some(w) = app.get_webview_window("main") {
                 let _ = w.unminimize();
                 let _ = w.show();
@@ -206,9 +241,11 @@ fn main() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        .manage(PendingOpen::default())
         .manage(library::Library::default())
         .manage(export::Exports::default())
-        .setup(|app| {
+        .setup(move |app| {
+            request_open(app.handle(), &argv);
             if let Some(w) = app.get_webview_window("main") {
                 apply_effect(&w, &load_ui_settings().window_effect);
             }
@@ -224,6 +261,7 @@ fn main() {
             list_monitors,
             list_running_apps,
             start_recorder,
+            take_pending_open,
             library::list_clips,
             library::thumbnail,
             library::set_favorite,
