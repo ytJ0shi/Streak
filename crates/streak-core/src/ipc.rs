@@ -54,6 +54,9 @@ pub struct StatusInfo {
     pub cs2_events: bool,
     /// Full path of the most recently saved clip.
     pub last_clip: Option<String>,
+    /// `"recording"`, `"paused"` or `"recovering"` (pipeline restarting after an error).
+    #[serde(default)]
+    pub state: String,
 }
 
 #[cfg(test)]

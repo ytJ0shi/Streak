@@ -44,6 +44,8 @@ pub struct Toast {
     pub kind: Kind,
     pub title: String,
     pub subtitle: String,
+    /// Clip to open in the editor when the toast is clicked (toast is click-through if `None`).
+    pub open: Option<std::path::PathBuf>,
 }
 
 /// Handle to the toast thread.
@@ -101,6 +103,7 @@ struct Active {
     dc: HDC,
     bmp: HBITMAP,
     size: SIZE,
+    open: Option<std::path::PathBuf>,
     pos: POINT, // final top-left in screen px
     slide: i32,
 }
@@ -206,6 +209,7 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
                         kind: Kind::Info,
                         title: "Streak is already running".into(),
                         subtitle: "Look for the icon in the tray".into(),
+                        open: None,
                     },
                     "",
                 );
@@ -214,6 +218,38 @@ unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) 
             WM_TIMER => {
                 tick(hwnd);
                 LRESULT(0)
+            }
+            WM_LBUTTONUP => {
+                let open = STATE.with(|s| {
+                    s.borrow_mut()
+                        .as_mut()
+                        .and_then(|s| s.active.as_mut())
+                        .and_then(|a| a.open.take())
+                });
+                if let Some(p) = open {
+                    crate::open_ui_with_clip(&p);
+                    // Dismiss immediately.
+                    STATE.with(|s| {
+                        if let Some(a) = s.borrow_mut().as_mut().and_then(|s| s.active.as_mut()) {
+                            a.started = Instant::now() - SHOW_FOR;
+                        }
+                    });
+                    tick(hwnd);
+                }
+                LRESULT(0)
+            }
+            WM_SETCURSOR => {
+                let clickable = STATE.with(|s| {
+                    s.borrow()
+                        .as_ref()
+                        .and_then(|s| s.active.as_ref())
+                        .is_some_and(|a| a.open.is_some())
+                });
+                if clickable {
+                    SetCursor(LoadCursorW(None, IDC_HAND).ok());
+                    return LRESULT(1);
+                }
+                DefWindowProcW(hwnd, msg, wp, lp)
             }
             WM_MOUSEACTIVATE => LRESULT(MA_NOACTIVATE as isize),
             _ => DefWindowProcW(hwnd, msg, wp, lp),
@@ -310,11 +346,20 @@ unsafe fn start(hwnd: HWND, toast: &Toast, monitor: &str) {
                     dc,
                     bmp,
                     size,
+                    open: toast.open.clone(),
                     pos,
                     slide: (28.0 * scale) as i32,
                 });
             }
         });
+        // Clickable toasts must receive mouse input; the rest stay click-through.
+        let ex = GetWindowLongPtrW(hwnd, GWL_EXSTYLE);
+        let tr = WS_EX_TRANSPARENT.0 as isize;
+        SetWindowLongPtrW(
+            hwnd,
+            GWL_EXSTYLE,
+            if toast.open.is_some() { ex & !tr } else { ex | tr },
+        );
         tick(hwnd);
         let _ = ShowWindow(hwnd, SW_SHOWNOACTIVATE);
         SetTimer(Some(hwnd), TIMER, 16, None);

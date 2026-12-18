@@ -18,6 +18,8 @@ pub enum Action {
     TogglePause,
     OpenClips,
     OpenConfig,
+    OpenLogs,
+    OpenLastClip,
     ToggleAutostart,
     Quit,
 }
@@ -57,6 +59,8 @@ impl Tray {
         let pause = MenuItem::new("Pause buffer", true, None);
         let clips = MenuItem::new("Open clips folder", true, None);
         let config = MenuItem::new("Open config file", true, None);
+        let logs = MenuItem::new("Open logs folder", true, None);
+        let last = MenuItem::new("Open last clip", true, None);
         let auto = CheckMenuItem::new("Start with Windows", true, autostart, None);
         let quit = MenuItem::new("Quit", true, None);
         let menu = Menu::new();
@@ -65,9 +69,11 @@ impl Tray {
             &status,
             &PredefinedMenuItem::separator(),
             &save,
+            &last,
             &pause,
             &clips,
             &config,
+            &logs,
             &PredefinedMenuItem::separator(),
             &auto,
             &quit,
@@ -79,6 +85,8 @@ impl Tray {
             (pause.id().clone(), Action::TogglePause),
             (clips.id().clone(), Action::OpenClips),
             (config.id().clone(), Action::OpenConfig),
+            (logs.id().clone(), Action::OpenLogs),
+            (last.id().clone(), Action::OpenLastClip),
             (auto.id().clone(), Action::ToggleAutostart),
             (quit.id().clone(), Action::Quit),
         ];

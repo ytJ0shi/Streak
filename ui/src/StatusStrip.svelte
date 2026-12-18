@@ -24,8 +24,8 @@
 </script>
 <div class="glass md strip">
   {#if s}
-    <span class="dot {s.paused ? 'warn' : 'rec'}"></span>
-    <div class="m"><b>{s.paused ? "Paused" : "Recording"}</b><span>{s.game ?? "Desktop"} · {s.width}×{s.height} @ {s.fps}</span></div>
+    <span class="dot {s.paused || s.state === 'recovering' ? 'warn' : 'rec'}"></span>
+    <div class="m"><b>{s.paused ? "Paused" : s.state === "recovering" ? "Recovering…" : "Recording"}</b><span>{s.game ?? "Desktop"} · {s.width}×{s.height} @ {s.fps}</span></div>
     <div class="m" style="min-width:110px"><b>{mmss(s.buffer_filled_s)} / {mmss(s.buffer_max_s)}</b><span>Buffer</span></div>
     <div style="width:90px"><div class="meter" style="--p:{Math.min(100, (s.buffer_filled_s / Math.max(1, s.buffer_max_s)) * 100)}%"><i></i></div></div>
     <div class="m"><b>{s.backend === "ram" ? "RAM" : "SSD"} · {s.backend === "ram" ? s.buffer_ram_mb : s.buffer_disk_mb} MB</b><span>Storage</span></div>

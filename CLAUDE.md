@@ -11,3 +11,5 @@
 - Before supporting a new game, write `docs/anticheat/<game>.md` and get it reviewed.
 - Capture-path code must stay GPU-resident (no CPU readback of frames).
 - Anything visible on screen from Streak itself (toasts) uses `WDA_EXCLUDEFROMCAPTURE`.
+- Build `streak` and `streak-ui` in separate cargo invocations: building both in one command unifies rsmpeg features and the resulting `streak.exe` fails at startup ("entry point not found"). The installer is built with `scripts/package.ps1` (output: `target\release\bundle\nsis\Streak_<ver>_x64-setup.exe`).
+- Logs: `%LOCALAPPDATA%\Streak\logs`.

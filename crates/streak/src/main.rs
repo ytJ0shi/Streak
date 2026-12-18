@@ -17,7 +17,6 @@ use audio::{AudioContinuity, AudioPipeline, SharedAudioContinuity};
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use pipeline::{Continuity, Pipeline, SharedContinuity, SharedStreams, Streams};
-use std::collections::VecDeque;
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
@@ -34,8 +33,6 @@ use streak_core::storage::{Backend, StorageSetup};
 use streak_core::sysinfo;
 use streak_encode::mux::Chapter;
 use streak_games::{Cs2Integration, GameEvent};
-use tracing_subscriber::layer::SubscriberExt;
-use tracing_subscriber::util::SubscriberInitExt;
 use windows::Win32::Foundation::HANDLE;
 use windows::Win32::UI::WindowsAndMessaging::{
     DispatchMessageW, MSG, MsgWaitForMultipleObjects, PM_REMOVE, PeekMessageW, QS_ALLINPUT,
@@ -44,31 +41,15 @@ use windows::Win32::UI::WindowsAndMessaging::{
 
 const STATS_EVERY: Duration = Duration::from_secs(30);
 const MAINTAIN_EVERY: Duration = Duration::from_secs(2);
-const RETRY_DELAY: Duration = Duration::from_secs(2);
-const MAX_STARTS_PER_MIN: usize = 5;
-
-fn init_logging() -> Result<tracing_appender::non_blocking::WorkerGuard> {
-    let dir = std::env::var_os("APPDATA")
-        .map(PathBuf::from)
-        .context("APPDATA is not set")?
-        .join("Streak")
-        .join("logs");
-    std::fs::create_dir_all(&dir)?;
-    let (file, guard) =
-        tracing_appender::non_blocking(tracing_appender::rolling::daily(dir, "streak.log"));
-    let filter = tracing_subscriber::EnvFilter::try_from_default_env()
-        .unwrap_or_else(|_| tracing_subscriber::EnvFilter::new("info"));
-    tracing_subscriber::registry()
-        .with(filter)
-        .with(sys::has_console().then(tracing_subscriber::fmt::layer))
-        .with(
-            tracing_subscriber::fmt::layer()
-                .with_ansi(false)
-                .with_writer(file),
-        )
-        .init();
-    Ok(guard)
-}
+/// Restart delays after consecutive failures; the last one repeats.
+const BACKOFF: [Duration; 4] = [
+    Duration::from_secs(1),
+    Duration::from_secs(2),
+    Duration::from_secs(5),
+    Duration::from_secs(30),
+];
+/// A restarted pipeline that ran this long counts as healthy again (backoff resets).
+const STABLE_AFTER: Duration = Duration::from_secs(60);
 
 fn load_config() -> Result<Config> {
     match std::env::var_os("STREAK_CONFIG") {
@@ -546,50 +527,61 @@ impl StatsReporter {
     }
 }
 
-/// Restart bookkeeping: retry after `RETRY_DELAY`, at most `MAX_STARTS_PER_MIN` attempts per minute.
+/// Restart bookkeeping with backoff (1 s, 2 s, 5 s, then every 30 s).
 struct Supervisor {
     retry_at: Option<Instant>,
-    starts: VecDeque<Instant>,
+    failures: usize,
+    started: Option<Instant>,
 }
 
 impl Supervisor {
-    fn new(retry_at: Option<Instant>) -> Self {
+    fn new() -> Self {
         Self {
-            retry_at,
-            starts: VecDeque::from([Instant::now()]),
+            retry_at: None,
+            failures: 0,
+            started: None,
         }
     }
 
-    fn try_restart<T>(&mut self, what: &str, start: impl FnOnce() -> Result<T>) -> Option<T> {
+    /// Records that the running pipeline (or a start attempt) failed and schedules the next attempt.
+    fn note_failure(&mut self) {
         let now = Instant::now();
-        if self.retry_at.is_none_or(|t| now < t) {
+        if self.started.take().is_some_and(|t| t.elapsed() > STABLE_AFTER) {
+            self.failures = 0;
+        }
+        let d = BACKOFF[self.failures.min(BACKOFF.len() - 1)];
+        self.failures += 1;
+        self.retry_at = Some(now + d);
+    }
+
+    fn try_restart<T>(&mut self, what: &str, start: impl FnOnce() -> Result<T>) -> Option<T> {
+        if self.retry_at.is_none_or(|t| Instant::now() < t) {
             return None;
         }
-        while self
-            .starts
-            .front()
-            .is_some_and(|t| now.duration_since(*t) > Duration::from_secs(60))
-        {
-            self.starts.pop_front();
-        }
-        if self.starts.len() >= MAX_STARTS_PER_MIN {
-            tracing::warn!("{what}: too many restart attempts, waiting");
-            self.retry_at = Some(now + Duration::from_secs(10));
-            return None;
-        }
-        self.starts.push_back(now);
-        match start() {
+        let r = std::panic::catch_unwind(std::panic::AssertUnwindSafe(start))
+            .unwrap_or_else(|_| Err(anyhow::anyhow!("panicked while starting")));
+        match r {
             Ok(p) => {
-                tracing::info!("{what} restarted");
+                tracing::info!("{what} (re)started");
                 self.retry_at = None;
+                self.started = Some(Instant::now());
                 Some(p)
             }
             Err(e) => {
-                tracing::error!("{what} restart failed: {e:#}");
-                self.retry_at = Some(now + RETRY_DELAY);
+                self.note_failure();
+                tracing::error!("{what} start failed (attempt {}): {e:#}", self.failures);
                 None
             }
         }
+    }
+}
+
+/// Shuts a pipeline down, logging errors and surviving panics.
+fn shutdown_logged<T>(what: &str, f: impl FnOnce() -> Result<T>) {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(f)) {
+        Ok(Ok(_)) => {}
+        Ok(Err(e)) => tracing::warn!("{what} shutdown: {e:#}"),
+        Err(_) => tracing::error!("{what} shutdown panicked"),
     }
 }
 
@@ -631,6 +623,17 @@ fn open_path(program: &str, path: &std::path::Path) {
 
 /// Launches `streak-ui.exe` next to this exe. False if it is not installed or failed to start.
 fn open_ui() -> bool {
+    launch_ui(None)
+}
+
+/// Opens `clip` in the UI's editor (starts the UI, or focuses the running one).
+pub(crate) fn open_ui_with_clip(clip: &std::path::Path) {
+    if !launch_ui(Some(clip)) {
+        tracing::warn!("could not open clip in streak-ui.exe");
+    }
+}
+
+fn launch_ui(clip: Option<&std::path::Path>) -> bool {
     use std::os::windows::process::CommandExt;
     const CREATE_NO_WINDOW: u32 = 0x0800_0000;
     let Some(dir) = std::env::current_exe()
@@ -643,11 +646,13 @@ fn open_ui() -> bool {
     if !exe.exists() {
         return false;
     }
-    match std::process::Command::new(&exe)
-        .current_dir(&dir)
-        .creation_flags(CREATE_NO_WINDOW)
-        .spawn()
-    {
+    let mut cmd = std::process::Command::new(&exe);
+    cmd.current_dir(&dir).creation_flags(CREATE_NO_WINDOW);
+    if let Some(c) = clip {
+        tracing::info!("opening clip in editor");
+        cmd.arg("--open").arg(c);
+    }
+    match cmd.spawn() {
         Ok(_) => true,
         Err(e) => {
             tracing::warn!("could not start {}: {e}", exe.display());
@@ -656,9 +661,11 @@ fn open_ui() -> bool {
     }
 }
 
-fn tooltip_text(cfg: &Config, paused: bool, size: Option<(u32, u32)>) -> String {
+fn tooltip_text(cfg: &Config, paused: bool, recovering: bool, size: Option<(u32, u32)>) -> String {
     if paused {
         "Streak · Paused".to_string()
+    } else if recovering {
+        "Streak · Recovering…".to_string()
     } else {
         format!(
             "Streak · Buffer {}{}",
@@ -727,7 +734,7 @@ fn main() -> Result<()> {
         toast::notify_running_instance();
         return Ok(());
     }
-    let _log_guard = init_logging()?;
+    let _log_guard = streak_core::logging::init("streak", sys::has_console())?;
     let mut cfg = load_config()?;
     let config_path = std::env::var_os("STREAK_CONFIG")
         .map(PathBuf::from)
@@ -775,8 +782,18 @@ fn main() -> Result<()> {
     let cont: SharedContinuity = Arc::new(Mutex::new(Continuity::default()));
     let streams: SharedStreams = Arc::new(Mutex::new(Streams::default()));
     let acont: SharedAudioContinuity = Arc::new(Mutex::new(AudioContinuity::default()));
-    let mut pipe =
-        Some(Pipeline::start(&cfg, &buffer, &cont, &streams).context("starting pipeline")?);
+    let mut sup = Supervisor::new();
+    let mut pipe = match Pipeline::start(&cfg, &buffer, &cont, &streams) {
+        Ok(p) => {
+            sup.started = Some(Instant::now());
+            Some(p)
+        }
+        Err(e) => {
+            tracing::error!("starting pipeline failed, will retry: {e:#}");
+            sup.note_failure();
+            None
+        }
+    };
     // Audio is optional: without it Streak records video-only clips and retries in the background.
     let mut apipe = match AudioPipeline::start(&cfg, &buffer, &streams, &acont) {
         Ok(a) => Some(a),
@@ -819,8 +836,18 @@ fn main() -> Result<()> {
     let mut debug_second_at: Option<Instant> = None;
 
     let mut stats = StatsReporter::new();
-    let mut sup = Supervisor::new(None);
-    let mut asup = Supervisor::new(apipe.is_none().then(|| Instant::now() + RETRY_DELAY));
+    let mut asup = Supervisor::new();
+    if apipe.is_none() {
+        asup.note_failure();
+    } else {
+        asup.started = Some(Instant::now());
+    }
+    let mut debug_fail_at = std::env::var("STREAK_DEBUG_FAIL_AFTER")
+        .ok()
+        .and_then(|s| s.parse::<f64>().ok())
+        .map(|s| Instant::now() + Duration::from_secs_f64(s));
+    let mut recovering = pipe.is_none();
+    let mut last_tooltip_size = None;
 
     let (game_tx, game_rx) = channel::<GameEvent>();
     let mut policy = ClipPolicy::new(cfg.games.cs2.clone(), cfg.buffer_seconds);
@@ -847,7 +874,7 @@ fn main() -> Result<()> {
     let mut tray = match tray::Tray::new(
         &hk_label,
         cfg.general.autostart,
-        &tooltip_text(&cfg, false, size),
+        &tooltip_text(&cfg, false, recovering, size),
     ) {
         Ok(t) => Some(t),
         Err(e) => {
@@ -861,6 +888,7 @@ fn main() -> Result<()> {
     if cs2_restart && cfg.general.toast {
         toasts.show(
             toast::Toast {
+                open: None,
                 kind: toast::Kind::Info,
                 title: "CS2 integration installed".into(),
                 subtitle: "Restart CS2 to enable auto clips".into(),
@@ -912,6 +940,7 @@ fn main() -> Result<()> {
             if cfg.general.toast {
                 toasts.show(
                     toast::Toast {
+                        open: None,
                         kind: toast::Kind::Info,
                         title: "Slow disk".into(),
                         subtitle: format!("The {what} is on a hard disk; an SSD is recommended"),
@@ -924,7 +953,7 @@ fn main() -> Result<()> {
         let mut want_save = false;
         while let Ok(ev) = GlobalHotKeyEvent::receiver().try_recv() {
             if Some(ev.id()) == hotkey_id && ev.state() == HotKeyState::Pressed {
-                tracing::info!("hotkey pressed");
+                tracing::info!("save requested (hotkey)");
                 want_save = true;
             }
         }
@@ -1001,6 +1030,14 @@ fn main() -> Result<()> {
                             audio_ok: apipe.is_some(),
                             cs2_events: cs2.is_some(),
                             last_clip: last_clip.as_ref().map(|p| p.display().to_string()),
+                            state: if paused {
+                                "paused"
+                            } else if pipe.is_none() {
+                                "recovering"
+                            } else {
+                                "recording"
+                            }
+                            .into(),
                         };
                         let _ = m.reply.send(Response::Status(info));
                     }
@@ -1045,6 +1082,24 @@ fn main() -> Result<()> {
                         let _ = std::fs::create_dir_all(&dir);
                         open_path("explorer.exe", &dir);
                     }
+                    tray::Action::OpenLogs => {
+                        if let Ok(d) = streak_core::logging::log_dir() {
+                            let _ = std::fs::create_dir_all(&d);
+                            open_path("explorer.exe", &d);
+                        }
+                    }
+                    tray::Action::OpenLastClip => match &last_clip {
+                        Some(p) if p.exists() => open_ui_with_clip(p),
+                        _ => toasts.show(
+                            toast::Toast {
+                                open: None,
+                                kind: toast::Kind::Info,
+                                title: "No clip yet".into(),
+                                subtitle: "Save a clip first".into(),
+                            },
+                            &monitor_name,
+                        ),
+                    },
                     tray::Action::OpenConfig => open_path("notepad.exe", &config_path),
                     tray::Action::OpenUi => {
                         if last_ui_launch.is_none_or(|t| t.elapsed() > Duration::from_secs(1)) {
@@ -1052,6 +1107,7 @@ fn main() -> Result<()> {
                             if !open_ui() {
                                 toasts.show(
                                     toast::Toast {
+                                        open: None,
                                         kind: toast::Kind::Info,
                                         title: "UI not installed".into(),
                                         subtitle: "streak-ui.exe was not found next to Streak"
@@ -1095,7 +1151,7 @@ fn main() -> Result<()> {
                     } else {
                         tray::TrayState::Buffering
                     });
-                    t.set_tooltip(&tooltip_text(&cfg, paused, size));
+                    t.set_tooltip(&tooltip_text(&cfg, paused, recovering, size));
                 }
                 last_status = Instant::now() - Duration::from_secs(10);
             }
@@ -1154,7 +1210,7 @@ fn main() -> Result<()> {
                                 cfg.buffer_seconds,
                             )));
                             if let Some(t) = &mut tray {
-                                t.set_tooltip(&tooltip_text(&cfg, paused, size));
+                                t.set_tooltip(&tooltip_text(&cfg, paused, recovering, size));
                             }
                             applied.push("buffer length");
                         }
@@ -1181,19 +1237,15 @@ fn main() -> Result<()> {
                             applied.push("CS2 integration");
                         }
                         if ch.capture {
-                            if let Some(p) = pipe.take()
-                                && let Err(e) = p.shutdown()
-                            {
-                                tracing::warn!("{e:#}");
+                            if let Some(p) = pipe.take() {
+                                shutdown_logged("pipeline", || p.shutdown());
                             }
                             sup.retry_at = Some(Instant::now());
                             applied.push("capture (restarting video)");
                         }
                         if ch.audio {
-                            if let Some(a) = apipe.take()
-                                && let Err(e) = a.shutdown()
-                            {
-                                tracing::warn!("{e:#}");
+                            if let Some(a) = apipe.take() {
+                                shutdown_logged("audio", || a.shutdown());
                             }
                             asup.retry_at = Some(Instant::now());
                             applied.push("audio (restarting)");
@@ -1241,13 +1293,14 @@ fn main() -> Result<()> {
                     secs,
                     mib,
                 } => {
-                    last_clip = Some(path);
+                    last_clip = Some(path.clone());
                     if cfg.general.save_sound {
                         sound::play_save();
                     }
                     if cfg.general.toast {
                         toasts.show(
                             toast::Toast {
+                                open: Some(path),
                                 kind: toast::Kind::Saved,
                                 title: if auto.is_some() {
                                     "Auto clip"
@@ -1271,6 +1324,7 @@ fn main() -> Result<()> {
                     if cfg.general.toast {
                         toasts.show(
                             toast::Toast {
+                                open: None,
                                 kind: toast::Kind::Failed,
                                 title: "Save failed".into(),
                                 subtitle: why,
@@ -1284,16 +1338,18 @@ fn main() -> Result<()> {
 
         if !paused {
             // Pipeline supervision.
-            if let Some(p) = &pipe
-                && let Some(err) = p.failure()
+            let mut err = pipe.as_ref().and_then(Pipeline::failure);
+            if pipe.is_some() && err.is_none() && debug_fail_at.is_some_and(|t| Instant::now() >= t)
             {
-                tracing::error!("pipeline failed ({err}); restarting in {RETRY_DELAY:?}");
-                if let Some(p) = pipe.take()
-                    && let Err(e) = p.shutdown()
-                {
-                    tracing::warn!("{e:#}");
+                debug_fail_at = None;
+                err = Some("injected debug failure".into());
+            }
+            if let Some(err) = err {
+                tracing::error!("pipeline failed ({err}); restarting");
+                if let Some(p) = pipe.take() {
+                    shutdown_logged("pipeline", || p.shutdown());
                 }
-                sup.retry_at = Some(Instant::now() + RETRY_DELAY);
+                sup.note_failure();
             }
             if pipe.is_none() {
                 pipe = sup.try_restart("pipeline", || {
@@ -1305,13 +1361,11 @@ fn main() -> Result<()> {
             if let Some(a) = &mut apipe
                 && let Some(err) = a.failure()
             {
-                tracing::error!("audio failed ({err}); restarting in {RETRY_DELAY:?}");
-                if let Some(a) = apipe.take()
-                    && let Err(e) = a.shutdown()
-                {
-                    tracing::warn!("{e:#}");
+                tracing::error!("audio failed ({err}); restarting");
+                if let Some(a) = apipe.take() {
+                    shutdown_logged("audio", || a.shutdown());
                 }
-                asup.retry_at = Some(Instant::now() + RETRY_DELAY);
+                asup.note_failure();
             }
             if apipe.is_none() {
                 apipe = asup.try_restart("audio", || {
@@ -1323,10 +1377,23 @@ fn main() -> Result<()> {
             {
                 size = Some(p.size);
                 monitor_name.clone_from(&p.monitor_name);
-                if let Some(t) = &mut tray {
-                    t.set_tooltip(&tooltip_text(&cfg, false, size));
+            }
+        }
+        let now_recovering = !paused && pipe.is_none();
+        if now_recovering != recovering || last_tooltip_size != size {
+            recovering = now_recovering;
+            last_tooltip_size = size;
+            if let Some(t) = &mut tray {
+                t.set_tooltip(&tooltip_text(&cfg, paused, recovering, size));
+                if !paused {
+                    t.set_state(if recovering {
+                        tray::TrayState::Idle
+                    } else {
+                        tray::TrayState::Buffering
+                    });
                 }
             }
+            last_status = Instant::now() - Duration::from_secs(10);
         }
 
         if last_status.elapsed() >= Duration::from_secs(3) {
@@ -1338,6 +1405,8 @@ fn main() -> Result<()> {
             if let Some(t) = &tray {
                 if paused {
                     t.set_status("Paused");
+                } else if pipe.is_none() {
+                    t.set_status("Recovering…");
                 } else {
                     let b = buffer.stats();
                     t.set_status(&format!(

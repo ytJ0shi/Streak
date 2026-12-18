@@ -3456,7 +3456,7 @@ dependencies = [
 
 [[package]]
 name = "spike-audio"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "wasapi",
@@ -3466,7 +3466,7 @@ dependencies = [
 
 [[package]]
 name = "spike-capture-encode"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "clap",
@@ -3477,7 +3477,7 @@ dependencies = [
 
 [[package]]
 name = "spike-gsi"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "serde_json",
  "tiny_http",
@@ -3497,7 +3497,7 @@ checksum = "ff7589a1859b09232522bb9edf076ca7fcf14ded96685d3fa629db73023ffbb7"
 
 [[package]]
 name = "streak"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "global-hotkey",
@@ -3509,8 +3509,6 @@ dependencies = [
  "streak-encode",
  "streak-games",
  "tracing",
- "tracing-appender",
- "tracing-subscriber",
  "tray-icon 0.28.0",
  "windows",
  "winresource",
@@ -3518,7 +3516,7 @@ dependencies = [
 
 [[package]]
 name = "streak-audio"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "streak-core",
@@ -3531,7 +3529,7 @@ dependencies = [
 
 [[package]]
 name = "streak-capture"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "tracing",
@@ -3540,7 +3538,7 @@ dependencies = [
 
 [[package]]
 name = "streak-core"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -3549,12 +3547,14 @@ dependencies = [
  "tempfile",
  "toml 0.8.23",
  "tracing",
+ "tracing-appender",
+ "tracing-subscriber",
  "windows",
 ]
 
 [[package]]
 name = "streak-encode"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "bytes",
@@ -3568,7 +3568,7 @@ dependencies = [
 
 [[package]]
 name = "streak-games"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "serde_json",
@@ -3581,7 +3581,7 @@ dependencies = [
 
 [[package]]
 name = "streak-ui"
-version = "0.1.0"
+version = "1.0.0"
 dependencies = [
  "anyhow",
  "notify",
@@ -3593,6 +3593,7 @@ dependencies = [
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-plugin-single-instance",
+ "tracing",
  "windows",
 ]
 

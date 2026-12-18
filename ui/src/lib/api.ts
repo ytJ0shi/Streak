@@ -18,7 +18,7 @@ export type Config = {
 export type Status = {
   paused: boolean; game: string | null; buffer_filled_s: number; buffer_max_s: number; backend: string;
   buffer_ram_mb: number; buffer_disk_mb: number; width: number; height: number; fps: number;
-  cpu_percent: number; working_set_mb: number; audio_ok: boolean; cs2_events: boolean; last_clip: string | null;
+  cpu_percent: number; working_set_mb: number; audio_ok: boolean; cs2_events: boolean; last_clip: string | null; state?: string;
 };
 export type Monitor = { index: number; name: string; width: number; height: number; refresh_hz: number; primary: boolean };
 export type Estimate = { video_kbps: number; total_kbps: number; mb_per_min: number; buffer_ram_mb: number; clip30_mb: number; out_w: number; out_h: number };
@@ -96,3 +96,5 @@ export function onExportEvent(cb: (e: ExportEvent) => void): () => void {
   ];
   return () => subs.forEach((s) => s.then((f) => f()));
 }
+export const takePendingOpen = () => invoke<string | null>("take_pending_open");
+export const onOpenClip = (cb: (name: string) => void) => listen<string>("open-clip", (e) => cb(e.payload));
