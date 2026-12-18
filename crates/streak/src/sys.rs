@@ -103,6 +103,10 @@ pub fn acquire_single_instance() -> bool {
     use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
     use windows::Win32::System::Threading::CreateMutexW;
     use windows::core::w;
+    // Debug aid for side-by-side test runs.
+    if std::env::var_os("STREAK_DEBUG_MULTI").is_some() {
+        return true;
+    }
     // SAFETY: static name; the handle is intentionally leaked for the process lifetime.
     unsafe {
         match CreateMutexW(None, false, w!("Local\\StreakSingleInstance")) {
