@@ -4,7 +4,17 @@
   import Toggle from "../lib/Toggle.svelte";
   import Icon from "../lib/Icon.svelte";
   import { st } from "../lib/state.svelte";
-  import type { EventAction } from "../lib/api";
+  import { cs2CfgStatus, cs2InstallCfg, type EventAction, type Cs2CfgStatus } from "../lib/api";
+  import { onMount } from "svelte";
+  let cfgSt = $state<Cs2CfgStatus | null>(null);
+  let busy = $state(false), err = $state(""), wasInstalled = $state(false);
+  const refresh = () => cs2CfgStatus().then((s) => (cfgSt = s)).catch(() => {});
+  onMount(() => { refresh(); const t = setInterval(refresh, 5000); return () => clearInterval(t); });
+  async function install() {
+    busy = true; err = "";
+    try { cfgSt = await cs2InstallCfg(); wasInstalled = true; } catch (e) { err = String(e); }
+    busy = false;
+  }
   const cfg = $derived(st.cfg!);
   const cs2 = $derived(cfg.games.cs2);
   const EVENTS: ["kill" | "headshot" | "multikill" | "ace" | "death", string, string, string][] = [
@@ -37,7 +47,18 @@
           <div style="flex:1"><b style="color:var(--t1);font-weight:600">{st.status.cs2_events ? "Listening for CS2 events" : "Not installed"}</b>
           <div class="sub" style="margin-top:1px">{st.status.cs2_events ? `Port ${cfg.games.gsi.port}` : "Kills and deaths can't be detected until it is set up."}</div></div>
           <span class="tag {st.status.cs2_events ? 'ok' : 'warn'}">{st.status.cs2_events ? "Active" : "Inactive"}</span></div>
-      {:else}<div class="sub">Start the recorder to see the integration status. Listener port: {cfg.games.gsi.port}.</div>{/if}
+      {/if}
+      {#if cfgSt}
+        <div class="row" style="gap:10px;margin-top:10px;align-items:center">
+          <div style="flex:1;min-width:0"><b style="color:var(--t1);font-weight:600;font-size:13px">{cfgSt.installed ? "Config installed" : cfgSt.cs2Found ? "Config not installed" : "CS2 not found"}</b>
+            <div class="sub" style="margin-top:1px;overflow:hidden;text-overflow:ellipsis;white-space:nowrap" title={cfgSt.cfgPath ?? ""}>
+              {cfgSt.installed ? `Installed at ${cfgSt.cfgPath}` : cfgSt.cs2Found ? "Not installed" : "Install CS2 via Steam, then reopen this page."}</div>
+            {#if wasInstalled && cfgSt.cs2Running}<div class="sub" style="color:var(--t1)">Restart CS2 to activate.</div>{/if}
+            {#if err}<div class="sub" style="color:var(--bad,#FF6B6B)">{err}</div>{/if}</div>
+          {#if cfgSt.cs2Found}<button class="btn sm" disabled={busy} onclick={install}>{cfgSt.installed ? "Repair" : "Install"}</button>{/if}
+        </div>
+      {/if}
+      {#if !st.status}<div class="sub">Start the recorder to see the integration status. Listener port: {cfg.games.gsi.port}.</div>{/if}
     </Card>
     <Card title="Clip timing" sub="For auto-saved clips.">
       <div class="col" style="gap:12px">

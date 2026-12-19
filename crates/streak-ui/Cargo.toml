@@ -9,6 +9,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 streak-core = { path = "../streak-core" }
+streak-games = { path = "../streak-games" }
 tauri = { version = "2", features = ["protocol-asset"] }
 notify = "8"
 rsmpeg = { version = "0.18", default-features = false, features = ["ffmpeg8", "link_system_ffmpeg"] }
