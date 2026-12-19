@@ -3,7 +3,7 @@
   import Head from "../lib/Head.svelte";
   import Toggle from "../lib/Toggle.svelte";
   import { st } from "../lib/state.svelte";
-  import { setUiSettings, getUiSettings, type Effect, type Theme } from "../lib/api";
+  import { setUiSettings, getUiSettings, openLicenses, type Effect, type Theme } from "../lib/api";
   import { applyTheme } from "../lib/theme";
   let { fx = $bindable() }: { fx: Effect } = $props();
   const cfg = $derived(st.cfg!);
@@ -44,4 +44,7 @@
   </div>
   <div class="row-set"><div class="tx"><b>Window effect</b><span>None draws Streak's own background; Mica and Acrylic use Windows materials</span></div><div class="seg">{#each EFFECTS as [id, label]}<button class:on={fx === id} onclick={() => setEffect(id)}>{label}</button>{/each}</div></div>
   <div class="row-set"><div class="tx"><b>Glass refraction</b><span>Liquid-glass distortion behind panels. Turn off to use a plain blur</span></div><input class="sw" type="checkbox" aria-label="Glass refraction" checked={lg} onchange={(e) => setLg(e.currentTarget.checked)} /></div>
+</Card>
+<Card title="About" tight>
+  <div class="row-set"><div class="tx"><b>Licenses</b><span>Open-source licenses and notices (FFmpeg, Rust crates, UI packages)</span></div><div class="seg"><button onclick={() => openLicenses().catch(() => {})}>Open</button></div></div>
 </Card>

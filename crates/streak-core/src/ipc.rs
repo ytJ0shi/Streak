@@ -5,7 +5,34 @@
 
 use serde::{Deserialize, Serialize};
 
-pub const PIPE_NAME: &str = r"\\.\pipe\streak";
+/// Maximum length of one request/response line.
+pub const MAX_LINE: u64 = 64 * 1024;
+
+/// Per-session pipe name (`\\.\pipe\streak-<session id>`), so users on one machine don't collide.
+pub fn pipe_name() -> String {
+    use windows::Win32::System::RemoteDesktop::ProcessIdToSessionId;
+    use windows::Win32::System::Threading::GetCurrentProcessId;
+    let mut sid = 0u32;
+    // SAFETY: plain query for the current process; sid is a valid out pointer.
+    let _ = unsafe { ProcessIdToSessionId(GetCurrentProcessId(), &mut sid) };
+    format!(r"\\.\pipe\streak-{sid}")
+}
+
+/// Reads one `\n`-terminated line of at most [`MAX_LINE`] bytes. `Ok(None)` at EOF; an over-long line is an error.
+pub fn read_line_capped(r: &mut impl std::io::BufRead) -> std::io::Result<Option<String>> {
+    use std::io::{BufRead, Read};
+    let mut buf = Vec::new();
+    let n = r.by_ref().take(MAX_LINE + 1).read_until(b'\n', &mut buf)?;
+    if n == 0 {
+        return Ok(None);
+    }
+    if buf.len() as u64 > MAX_LINE {
+        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "line too long"));
+    }
+    String::from_utf8(buf)
+        .map(Some)
+        .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+}
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
@@ -64,6 +91,14 @@ pub struct StatusInfo {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn line_cap() {
+        let mut ok = std::io::Cursor::new(b"abc\n".to_vec());
+        assert_eq!(super::read_line_capped(&mut ok).unwrap().as_deref(), Some("abc\n"));
+        let mut big = std::io::Cursor::new(vec![b'a'; (super::MAX_LINE as usize) + 10]);
+        assert!(super::read_line_capped(&mut big).is_err());
+    }
+
     use super::*;
 
     #[test]

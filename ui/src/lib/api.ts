@@ -52,6 +52,7 @@ export const thumbnail = (name: string) => invoke<string>("thumbnail", { name })
 export const setFavorite = (name: string, favorite: boolean) => invoke<void>("set_favorite", { name, favorite });
 export const deleteClip = (name: string) => invoke<void>("delete_clip", { name });
 export const revealClip = (name: string) => invoke<void>("reveal_clip", { name });
+export const openLicenses = () => invoke<void>("open_licenses");
 export const openClipsFolder = () => invoke<void>("open_clips_folder");
 export const storageUsage = () => invoke<StorageUsage>("storage_usage");
 

@@ -6,7 +6,7 @@ use std::process::{Command, Stdio};
 
 const CREATE_NO_WINDOW: u32 = 0x0800_0000;
 
-/// `ffmpeg.exe` next to the running exe, else the dev copy under `third_party`.
+/// `ffmpeg.exe` next to the running exe (debug builds fall back to the dev copy under `third_party`).
 pub fn ffmpeg_path() -> PathBuf {
     if let Some(d) = std::env::var_os("STREAK_FFMPEG_BIN") {
         return PathBuf::from(d).join("ffmpeg.exe");
@@ -17,8 +17,11 @@ pub fn ffmpeg_path() -> PathBuf {
     {
         return p;
     }
-    PathBuf::from(env!("CARGO_MANIFEST_DIR"))
-        .join("../../third_party/ffmpeg-n8.1-latest-win64-lgpl-shared-8.1/bin/ffmpeg.exe")
+    #[cfg(debug_assertions)]
+    return PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+        .join("../../third_party/ffmpeg-n8.1-latest-win64-lgpl-shared-8.1/bin/ffmpeg.exe");
+    #[cfg(not(debug_assertions))]
+    PathBuf::from("ffmpeg.exe")
 }
 
 pub fn command() -> Command {

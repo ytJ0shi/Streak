@@ -7,7 +7,7 @@
 - To run binaries that use FFmpeg, put `third_party\...\bin` on PATH (see `spikes/capture-encode/run.ps1`).
 
 ## Hard rules
-- Never inject into, hook, open handles to, or read memory of game processes. Never log keystrokes.
+- Never inject into, hook, or read/write memory of game processes. The only allowed handle to a game process is `PROCESS_QUERY_LIMITED_INFORMATION` to read its exe name (game detection); no other access rights. Never log keystrokes.
 - Before supporting a new game, write `docs/anticheat/<game>.md` and get it reviewed.
 - Capture-path code must stay GPU-resident (no CPU readback of frames).
 - Anything visible on screen from Streak itself (toasts) uses `WDA_EXCLUDEFROMCAPTURE`.
