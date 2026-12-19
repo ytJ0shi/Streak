@@ -4,7 +4,8 @@ mod gsi_cfg;
 mod listener;
 
 pub use gsi_cfg::{
-    CFG_NAME, find_cfg_dir, gen_token, install_cfg, installed_cfg, pick_port, uninstall_cfg,
+    CFG_NAME, cfg_status, find_cfg_dir, gen_token, install_cfg, installed_cfg, pick_port,
+    uninstall_cfg,
 };
 pub use listener::Cs2Integration;
 pub use streak_core::clip_policy::EventKind;

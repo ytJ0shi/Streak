@@ -17,15 +17,67 @@ fn quoted(text: &str) -> Vec<String> {
         .collect()
 }
 
-fn steam_root() -> PathBuf {
-    std::env::var("STEAM_PATH")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| PathBuf::from(r"C:\Program Files (x86)\Steam"))
+/// Reads a REG_SZ value (HKCU/HKLM) via RegGetValueW; registry read only.
+#[cfg(windows)]
+fn reg_string(hklm: bool, subkey: &str, name: &str) -> Option<String> {
+    use windows::Win32::System::Registry::{
+        HKEY_CURRENT_USER, HKEY_LOCAL_MACHINE, RRF_RT_REG_SZ, RegGetValueW,
+    };
+    use windows::core::PCWSTR;
+    let wide = |s: &str| s.encode_utf16().chain(Some(0)).collect::<Vec<u16>>();
+    let (k, n) = (wide(subkey), wide(name));
+    let root = if hklm {
+        HKEY_LOCAL_MACHINE
+    } else {
+        HKEY_CURRENT_USER
+    };
+    let mut buf = vec![0u16; 1024];
+    let mut len = (buf.len() * 2) as u32;
+    // SAFETY: buffers outlive the call; len is the buffer size in bytes.
+    let r = unsafe {
+        RegGetValueW(
+            root,
+            PCWSTR(k.as_ptr()),
+            PCWSTR(n.as_ptr()),
+            RRF_RT_REG_SZ,
+            None,
+            Some(buf.as_mut_ptr().cast()),
+            Some(&mut len),
+        )
+    };
+    if r.0 != 0 {
+        return None;
+    }
+    let chars = (len as usize / 2).saturating_sub(1).min(buf.len());
+    let s = String::from_utf16_lossy(&buf[..chars]);
+    (!s.is_empty()).then_some(s)
+}
+
+/// Steam install dirs in priority order: registry, `STEAM_PATH`, default.
+fn steam_roots() -> Vec<PathBuf> {
+    let mut v = Vec::new();
+    #[cfg(windows)]
+    {
+        if let Some(p) = reg_string(false, r"Software\Valve\Steam", "SteamPath") {
+            v.push(PathBuf::from(p.replace('/', "\\")));
+        }
+        if let Some(p) = reg_string(true, r"SOFTWARE\WOW6432Node\Valve\Steam", "InstallPath") {
+            v.push(PathBuf::from(p));
+        }
+    }
+    if let Ok(p) = std::env::var("STEAM_PATH") {
+        v.push(PathBuf::from(p));
+    }
+    v.push(PathBuf::from(r"C:\Program Files (x86)\Steam"));
+    v
 }
 
 /// Finds `<CS2>\game\csgo\cfg` via libraryfolders.vdf (app 730).
 pub fn find_cfg_dir() -> Result<PathBuf> {
-    find_cfg_dir_in(&steam_root())
+    steam_roots()
+        .iter()
+        .find_map(|r| find_cfg_dir_in(r).ok())
+        .ok_or_else(|| anyhow!("CS2 (app 730) not found"))
 }
 
 fn find_cfg_dir_in(root: &Path) -> Result<PathBuf> {
@@ -138,6 +190,18 @@ fn install_cfg_in(dir: &Path, port: u16, token: &str) -> Result<bool> {
     Ok(true)
 }
 
+/// State of our cfg for the UI: CS2 found, path of our cfg (if CS2 found), file present.
+pub fn cfg_status() -> (bool, Option<PathBuf>, bool) {
+    match find_cfg_dir() {
+        Ok(d) => {
+            let p = d.join(CFG_NAME);
+            let installed = p.is_file();
+            (true, Some(p), installed)
+        }
+        Err(_) => (false, None, false),
+    }
+}
+
 /// Removes our cfg; Ok if already absent.
 pub fn uninstall_cfg() -> Result<()> {
     let path = find_cfg_dir()?.join(CFG_NAME);
@@ -151,6 +215,15 @@ pub fn uninstall_cfg() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn steam_roots_has_default_last() {
+        let r = steam_roots();
+        assert_eq!(
+            r.last().unwrap(),
+            &PathBuf::from(r"C:\Program Files (x86)\Steam")
+        );
+    }
 
     #[test]
     fn discovery_and_install() {

@@ -133,6 +133,50 @@ fn get_config() -> Result<Config, String> {
 }
 
 #[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+struct Cs2CfgStatus {
+    cs2_found: bool,
+    cfg_path: Option<String>,
+    installed: bool,
+    cs2_running: bool,
+}
+
+#[tauri::command]
+fn cs2_cfg_status() -> Cs2CfgStatus {
+    let (cs2_found, p, installed) = streak_games::cfg_status();
+    Cs2CfgStatus {
+        cs2_found,
+        cfg_path: p.map(|p| p.display().to_string()),
+        installed,
+        cs2_running: streak_games::is_cs2_running(),
+    }
+}
+
+/// Writes our cfg (port/token from the config; token generated + saved if missing).
+#[tauri::command]
+fn cs2_install_cfg() -> Result<Cs2CfgStatus, String> {
+    let path = config_path()?;
+    let mut cfg = Config::load_or_create_at(&path).map_err(|e| format!("{e:#}"))?;
+    let dir = streak_games::find_cfg_dir().map_err(|e| format!("{e:#}"))?;
+    let mut changed = false;
+    if cfg.games.gsi.token.is_none() {
+        cfg.games.gsi.token = Some(streak_games::gen_token());
+        changed = true;
+    }
+    let port = streak_games::pick_port(&dir, cfg.games.gsi.port);
+    if port != cfg.games.gsi.port {
+        cfg.games.gsi.port = port;
+        changed = true;
+    }
+    if changed {
+        cfg.save_to(&path).map_err(|e| format!("{e:#}"))?;
+    }
+    let token = cfg.games.gsi.token.clone().unwrap_or_default();
+    streak_games::install_cfg(port, &token).map_err(|e| format!("{e:#}"))?;
+    Ok(cs2_cfg_status())
+}
+
+#[derive(Serialize)]
 struct SaveResult {
     config: Config,
     /// Whether the running recorder acknowledged the reload.
@@ -262,6 +306,8 @@ fn main() {
             get_ui_settings,
             set_ui_settings,
             get_config,
+            cs2_cfg_status,
+            cs2_install_cfg,
             save_config,
             ipc_request,
             estimate,

@@ -99,3 +99,7 @@ export function onExportEvent(cb: (e: ExportEvent) => void): () => void {
 }
 export const takePendingOpen = () => invoke<string | null>("take_pending_open");
 export const onOpenClip = (cb: (name: string) => void) => listen<string>("open-clip", (e) => cb(e.payload));
+
+export type Cs2CfgStatus = { cs2Found: boolean; cfgPath: string | null; installed: boolean; cs2Running: boolean };
+export const cs2CfgStatus = () => invoke<Cs2CfgStatus>("cs2_cfg_status");
+export const cs2InstallCfg = () => invoke<Cs2CfgStatus>("cs2_install_cfg");

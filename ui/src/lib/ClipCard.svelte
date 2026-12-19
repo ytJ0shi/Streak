@@ -40,6 +40,10 @@
     return `${d.toLocaleDateString([], { month: "short", day: "numeric" })} ${t}`;
   }
   const abbr = $derived(c.game.length <= 4 ? c.game.toUpperCase() : c.game.slice(0, 3).toUpperCase());
+  function click(e: MouseEvent) {
+    if (selecting || e.ctrlKey || e.metaKey || e.shiftKey) onclick?.(e);
+    else onopen();
+  }
   function enter() { timer = setTimeout(() => (preview = true), 350); }
   function leave() { clearTimeout(timer); preview = false; }
   function key(e: KeyboardEvent) {
@@ -50,7 +54,7 @@
   }
 </script>
 
-<div class="clip" class:sel={selected} class:selmode={selecting} bind:this={el} {onclick} role="button" tabindex="0" onmouseenter={enter} onmouseleave={leave} oncontextmenu={oncontext} onkeydown={key} ondblclick={() => !selecting && onopen()}>
+<div class="clip" class:sel={selected} class:selmode={selecting} bind:this={el} onclick={click} role="button" tabindex="0" onmouseenter={enter} onmouseleave={leave} oncontextmenu={oncontext} onkeydown={key}>
   <div class="thumb">
     {#if thumb}<img class="art" src={thumb} alt="" style="object-fit:cover" draggable="false" />{:else}<div class="skel art"></div>{/if}
     {#if preview}<!-- svelte-ignore a11y_media_has_caption --><video class="art" src={convertFileSrc(c.path)} muted autoplay loop playsinline style="object-fit:cover"></video>{/if}
@@ -81,7 +85,8 @@
   .clip:focus-visible :global(.fav) { opacity: 1; }
   .ck { position: absolute; left: 8px; top: 8px; z-index: 3; width: 20px; height: 20px; border-radius: 6px; display: grid; place-items: center; border: 1.5px solid rgba(255,255,255,.7); background: rgba(10,12,18,.55); color: var(--accent-ink); opacity: 0; transition: opacity var(--dur-2); }
   .ck.vis, .clip:hover .ck { opacity: 1; }
-  .ck.on { background: var(--accent-grad); border-color: transparent; }
+  .ck.on { background: var(--accent-grad) border-box; background-origin: border-box; background-repeat: no-repeat; border-color: transparent; }
+  :global(html[data-theme=frost]) .ck.on { background: linear-gradient(#fff,#D5DCEB) border-box; color: #0B0E16; }
   .clip.sel { border-color: var(--accent-line); box-shadow: 0 0 0 2px var(--accent-tint), 0 0 18px -4px var(--accent-glow); }
   .clip.selmode :global(.gi) { left: 36px; }
 </style>
