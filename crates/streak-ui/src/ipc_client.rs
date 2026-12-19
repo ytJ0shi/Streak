@@ -1,17 +1,18 @@
 //! Client for the recorder's named pipe: one JSON line out, one JSON line back, 1 s timeout.
 
 use std::fs::OpenOptions;
-use std::io::{BufRead, BufReader, Write};
+use std::io::{BufReader, Write};
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
-use streak_core::ipc::{PIPE_NAME, Request, Response};
+use streak_core::ipc::{Request, Response, pipe_name, read_line_capped};
 
 const TIMEOUT: Duration = Duration::from_secs(1);
 
 fn exchange(line: &str) -> Result<String, String> {
     let deadline = Instant::now() + TIMEOUT;
+    let name = pipe_name();
     let mut pipe = loop {
-        match OpenOptions::new().read(true).write(true).open(PIPE_NAME) {
+        match OpenOptions::new().read(true).write(true).open(&name) {
             Ok(f) => break f,
             // ERROR_PIPE_BUSY (231): all server instances are busy, retry briefly.
             Err(e) if e.raw_os_error() == Some(231) && Instant::now() < deadline => {
@@ -22,11 +23,8 @@ fn exchange(line: &str) -> Result<String, String> {
     };
     pipe.write_all(line.as_bytes()).map_err(|e| e.to_string())?;
     pipe.write_all(b"\n").map_err(|e| e.to_string())?;
-    let mut out = String::new();
-    BufReader::new(pipe)
-        .read_line(&mut out)
-        .map_err(|e| e.to_string())?;
-    Ok(out)
+    let out = read_line_capped(&mut BufReader::new(pipe)).map_err(|e| e.to_string())?;
+    Ok(out.unwrap_or_default())
 }
 
 pub fn request(req: &Request) -> Result<Response, String> {

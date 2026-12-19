@@ -216,6 +216,9 @@ fn source(clips: &Path, name: &str) -> Result<Source, String> {
 }
 
 fn validate(req: &mut ExportRequest, src: &Source) -> Result<(), String> {
+    if !req.in_s.is_finite() || !req.out_s.is_finite() {
+        return Err("invalid selection".into());
+    }
     let d = src.probe.duration_s;
     req.in_s = req.in_s.clamp(0.0, d);
     req.out_s = req.out_s.clamp(0.0, d);
@@ -318,6 +321,10 @@ fn build_args(
                 format!("{:.3}", req.in_s),
                 "-to".into(),
                 format!("{:.3}", req.out_s),
+                "-protocol_whitelist".into(),
+                "file".into(),
+                "-f".into(),
+                "mov".into(),
                 "-i".into(),
             ]
             .map(os),
@@ -344,7 +351,18 @@ fn build_args(
     if hw {
         a.extend(["-hwaccel", "d3d11va"].map(os));
     }
-    a.extend(["-ss".into(), format!("{:.3}", req.in_s), "-i".into()].map(os));
+    a.extend(
+        [
+            "-ss".into(),
+            format!("{:.3}", req.in_s),
+            "-protocol_whitelist".into(),
+            "file".into(),
+            "-f".into(),
+            "mov".into(),
+            "-i".into(),
+        ]
+        .map(os),
+    );
     a.push(clip.into());
     a.extend(["-t".into(), format!("{dur:.3}")].map(os));
     let mut vf = String::from("[0:v:0]");

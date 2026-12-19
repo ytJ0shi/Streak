@@ -17,6 +17,22 @@ use tauri::window::{Color, Effect, EffectsBuilder};
 use std::sync::Mutex;
 use tauri::{Emitter, Manager, WebviewWindow};
 
+/// Opens `THIRD_PARTY_NOTICES.txt` from the install directory (fixed name, next to the exe).
+#[tauri::command]
+fn open_licenses() -> Result<(), String> {
+    let p = std::env::current_exe()
+        .map_err(|e| e.to_string())?
+        .with_file_name("THIRD_PARTY_NOTICES.txt");
+    if !p.is_file() {
+        return Err("THIRD_PARTY_NOTICES.txt not found".into());
+    }
+    std::process::Command::new("notepad.exe")
+        .arg(p)
+        .spawn()
+        .map(|_| ())
+        .map_err(|e| e.to_string())
+}
+
 /// Clip name requested via `--open` that the frontend has not picked up yet.
 #[derive(Default)]
 struct PendingOpen(Mutex<Option<String>>);
@@ -322,6 +338,7 @@ fn main() {
             library::delete_clip,
             library::reveal_clip,
             library::open_clips_folder,
+            open_licenses,
             library::storage_usage,
             editor::editor_open,
             editor::reveal_path,

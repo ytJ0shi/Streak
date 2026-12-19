@@ -4,7 +4,8 @@
 
 !macro NSIS_HOOK_PREINSTALL
   ; Make sure no running copy locks the files we are about to replace.
-  nsExec::Exec `"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -WindowStyle Hidden -Command "Get-Process streak,streak-ui -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like '$INSTDIR\*' } | Stop-Process -Force"`
+  System::Call 'Kernel32::SetEnvironmentVariable(t "STREAK_INSTDIR", t "$INSTDIR")i.r0'
+  nsExec::Exec `"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -WindowStyle Hidden -Command "Get-Process streak,streak-ui -ErrorAction SilentlyContinue | Where-Object { $$_.Path -and $$_.Path.StartsWith($$env:STREAK_INSTDIR + '\', 'OrdinalIgnoreCase') } | Stop-Process -Force"`
   Pop $0
   Sleep 1500
 !macroend
@@ -17,7 +18,8 @@
 
 !macro NSIS_HOOK_PREUNINSTALL
   ; The user explicitly started the uninstaller: stop the recorder and UI so files can be removed.
-  nsExec::Exec `"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -WindowStyle Hidden -Command "Get-Process streak,streak-ui -ErrorAction SilentlyContinue | Where-Object { $$_.Path -like '$INSTDIR\*' } | Stop-Process -Force"`
+  System::Call 'Kernel32::SetEnvironmentVariable(t "STREAK_INSTDIR", t "$INSTDIR")i.r0'
+  nsExec::Exec `"$WINDIR\Sysnative\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -WindowStyle Hidden -Command "Get-Process streak,streak-ui -ErrorAction SilentlyContinue | Where-Object { $$_.Path -and $$_.Path.StartsWith($$env:STREAK_INSTDIR + '\', 'OrdinalIgnoreCase') } | Stop-Process -Force"`
   Pop $0
   Sleep 800
   !insertmacro STREAK_DELETE_FILES

@@ -3,7 +3,6 @@ use anyhow::{Context, Result, anyhow};
 use std::{
     fs,
     path::{Path, PathBuf},
-    time::{SystemTime, UNIX_EPOCH},
 };
 
 pub const CFG_NAME: &str = "gamestate_integration_streak.cfg";
@@ -122,15 +121,12 @@ fn cfg_value(text: &str, key: &str) -> Option<String> {
 
 /// Random-enough token to tell our payloads from other consumers' on localhost.
 pub fn gen_token() -> String {
-    let n = SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_nanos())
-        .unwrap_or(0);
-    let a = n
-        .wrapping_mul(6364136223846793005)
-        .wrapping_add(1442695040888963407);
-    let b = (n ^ ((std::process::id() as u128) << 32)).wrapping_mul(0x9E3779B97F4A7C15);
-    format!("{:016x}{:016x}", a as u64, b as u64)
+    use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
+    let mut b = [0u8; 16];
+    // SAFETY: b is a valid writable buffer; a null algorithm handle with the system RNG flag is documented.
+    let st = unsafe { BCryptGenRandom(None, &mut b, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
+    assert!(st.is_ok(), "BCryptGenRandom failed");
+    b.iter().map(|x| format!("{x:02x}")).collect()
 }
 
 /// Port to use: `want`, unless another GSI cfg in `cfg_dir` uses it or it can't be bound.

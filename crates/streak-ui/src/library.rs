@@ -93,7 +93,10 @@ fn meta_dir(dir: &Path) -> PathBuf {
 pub(crate) fn valid_name(name: &str) -> Result<(), String> {
     let ok = Path::new(name).file_name().is_some_and(|f| f == name)
         && name.starts_with("Streak_")
-        && name.ends_with(".mp4");
+        && name.ends_with(".mp4")
+        && !name
+            .chars()
+            .any(|c| c.is_control() || "\"<>:|?*/\\".contains(c));
     if ok {
         Ok(())
     } else {

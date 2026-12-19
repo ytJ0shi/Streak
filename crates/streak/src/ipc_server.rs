@@ -2,17 +2,17 @@
 //! Requests are executed on the main thread (which owns all recorder state); client threads just wait for the reply.
 
 use std::fs::File;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufReader, Read, Write};
 use std::os::windows::io::FromRawHandle;
 use std::sync::mpsc::{Sender, channel};
 use std::time::Duration;
-use streak_core::ipc::{PIPE_NAME, Request, Response};
+use streak_core::ipc::{Request, Response, pipe_name, read_line_capped};
 use windows::Win32::Foundation::{ERROR_PIPE_CONNECTED, HANDLE, HLOCAL, LocalFree};
 use windows::Win32::Security::Authorization::{
     ConvertStringSecurityDescriptorToSecurityDescriptorW, SDDL_REVISION_1,
 };
 use windows::Win32::Security::{PSECURITY_DESCRIPTOR, SECURITY_ATTRIBUTES};
-use windows::Win32::Storage::FileSystem::PIPE_ACCESS_DUPLEX;
+use windows::Win32::Storage::FileSystem::{FILE_FLAG_FIRST_PIPE_INSTANCE, PIPE_ACCESS_DUPLEX};
 use windows::Win32::System::Pipes::{
     ConnectNamedPipe, CreateNamedPipeW, PIPE_READMODE_BYTE, PIPE_REJECT_REMOTE_CLIENTS,
     PIPE_TYPE_BYTE, PIPE_UNLIMITED_INSTANCES, PIPE_WAIT,
@@ -29,7 +29,7 @@ const REPLY_TIMEOUT: Duration = Duration::from_secs(10);
 /// Only SYSTEM and the pipe owner (the current user) may connect.
 const SDDL: &str = "D:P(A;;GA;;;SY)(A;;GA;;;OW)";
 
-fn create_instance() -> std::io::Result<File> {
+fn create_instance(first: bool) -> std::io::Result<File> {
     let mut sd = PSECURITY_DESCRIPTOR::default();
     // SAFETY: SDDL is a valid string; sd receives a LocalAlloc'd descriptor that is freed below.
     unsafe {
@@ -49,8 +49,12 @@ fn create_instance() -> std::io::Result<File> {
     // SAFETY: the name and attributes are valid for the duration of the call.
     let h = unsafe {
         CreateNamedPipeW(
-            &HSTRING::from(PIPE_NAME),
-            PIPE_ACCESS_DUPLEX,
+            &HSTRING::from(pipe_name()),
+            if first {
+                PIPE_ACCESS_DUPLEX | FILE_FLAG_FIRST_PIPE_INSTANCE
+            } else {
+                PIPE_ACCESS_DUPLEX
+            },
             PIPE_TYPE_BYTE | PIPE_READMODE_BYTE | PIPE_WAIT | PIPE_REJECT_REMOTE_CLIENTS,
             PIPE_UNLIMITED_INSTANCES,
             64 * 1024,
@@ -83,18 +87,18 @@ pub fn spawn(tx: Sender<IpcMsg>) {
     let _ = std::thread::Builder::new()
         .name("ipc-accept".into())
         .spawn(move || {
-            let mut next = match create_instance() {
+            let mut next = match create_instance(true) {
                 Ok(p) => p,
                 Err(e) => {
-                    tracing::error!("ipc: creating pipe failed: {e}");
+                    tracing::error!("ipc: creating pipe failed (name taken by another process?): {e}");
                     return;
                 }
             };
-            tracing::info!("ipc: listening on {PIPE_NAME}");
+            tracing::info!("ipc: listening on {}", pipe_name());
             loop {
                 let ok = connect(&next);
                 let cur = next;
-                next = match create_instance() {
+                next = match create_instance(false) {
                     Ok(p) => p,
                     Err(e) => {
                         tracing::error!("ipc: creating pipe failed: {e}");
@@ -131,8 +135,8 @@ fn err(m: &str) -> Response {
 
 /// Reads request lines from `r`, answers each with one line on `w`, until EOF.
 pub fn serve(r: impl Read, mut w: impl Write, dispatch: impl Fn(Request) -> Response) {
-    for line in BufReader::new(r).lines() {
-        let Ok(line) = line else { return };
+    let mut r = BufReader::new(r);
+    while let Ok(Some(line)) = read_line_capped(&mut r) {
         if line.trim().is_empty() {
             continue;
         }

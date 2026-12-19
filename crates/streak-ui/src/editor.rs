@@ -80,7 +80,7 @@ pub(crate) fn stream_info(path: &Path) -> Result<(usize, String)> {
 /// Decodes one track to 8 kHz mono f32 and reduces it to `BUCKETS` abs-peak values.
 fn compute_peaks(file: &Path) -> Result<Vec<f32>> {
     let mut child = ff::command()
-        .args(["-v", "error", "-i"])
+        .args(["-v", "error", "-protocol_whitelist", "file", "-f", "mov", "-i"])
         .arg(file)
         .args(["-ac", "1", "-ar", "8000", "-f", "f32le", "pipe:1"])
         .stdout(Stdio::piped())
@@ -114,7 +114,8 @@ fn build_cache(clip: &Path, dir: &Path, n_audio: usize) -> Result<Vec<Vec<f32>>>
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir)?;
     let mut cmd = ff::command();
-    cmd.args(["-v", "error", "-i"]).arg(clip);
+    cmd.args(["-v", "error", "-protocol_whitelist", "file", "-f", "mov", "-i"])
+        .arg(clip);
     for i in 0..n_audio {
         cmd.args(["-map", &format!("0:a:{i}"), "-c", "copy", "-vn"])
             .arg(dir.join(format!("track-{i}.m4a")));

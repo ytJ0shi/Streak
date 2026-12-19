@@ -1,0 +1,23 @@
+FFmpeg (shared build, bundled as ffmpeg.exe and the avcodec/avformat/avutil/avfilter/swscale/swresample/postproc DLLs)
+--------------------------------------------------------------------------------
+Version: n8.1.4-42-g989534991c-20261217
+Build:   BtbN FFmpeg-Builds, win64 lgpl-shared 8.1 (configured with --enable-version3, no GPL components)
+Source:  https://github.com/FFmpeg/FFmpeg/commit/989534991c
+Build scripts: https://github.com/BtbN/FFmpeg-Builds
+Copyright (c) 2000-2026 the FFmpeg developers.
+
+FFmpeg is licensed under the GNU Lesser General Public License, version 3 (LGPL-3.0-or-later).
+The full text is in FFmpeg-LICENSE.txt (LGPLv3), which is a set of additional permissions on the
+GNU General Public License version 3, included in GPL-3.0.txt. You may replace the FFmpeg DLLs and
+ffmpeg.exe in this installation directory with your own build of the same version of FFmpeg.
+The corresponding FFmpeg source code is available at the URLs above.
+
+The BtbN build statically links third-party libraries, enabled at configure time:
+  zlib, libxml2, libvmaf, fontconfig, harfbuzz, freetype, fribidi, lcms2, shaderc, libplacebo,
+  dav1d, libvorbis, rav1e, librsvg, gmp, lzma, liblcevc-dec, libaom, chromaprint, libgme, kvazaar,
+  libaribb24, libaribcaption, libass, libbluray, libjxl, libmp3lame, libopus, librist, libssh,
+  libtheora, libvpx, libwebp, libzmq, lv2, libvpl, openal, liboapv, opencore-amr, openh264,
+  openjpeg, libopenmpt, SDL2, snappy, libsoxr, libsrt, SVT-AV1, twolame, uavs3d, vvenc, zimg.
+These are distributed under their own licenses (BSD/MIT/ISC/zlib/Apache-2.0/MPL-2.0/LGPL variants);
+GPL-only components (x264, x265, etc.) are not enabled. Their license texts and sources are
+available from the respective upstream projects and from https://github.com/BtbN/FFmpeg-Builds.

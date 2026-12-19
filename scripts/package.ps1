@@ -6,6 +6,11 @@ Set-Location $root
 $ff = Join-Path $root 'third_party\ffmpeg-n8.1-latest-win64-lgpl-shared-8.1\bin'
 $env:PATH = "$ff;$env:PATH"
 
+# Release binaries must not embed the builder's username/paths: remap them (packaging only; dev builds are unchanged).
+$sep = [char]0x1f
+$remap = @("--remap-path-prefix=$root=.", "--remap-path-prefix=$env:USERPROFILE\.cargo=.cargo", "--remap-path-prefix=$env:USERPROFILE\.rustup=.rustup", "--remap-path-prefix=$env:USERPROFILE=~", '-Clink-arg=/PDBALTPATH:%_PDB%')
+$env:CARGO_ENCODED_RUSTFLAGS = $remap -join $sep
+
 npm --prefix ui install --no-audit --no-fund
 if ($LASTEXITCODE) { throw 'npm install failed' }
 npm --prefix ui run build
@@ -13,8 +18,31 @@ if ($LASTEXITCODE) { throw 'ui build failed' }
 if (-not $SkipRecorderBuild) { cargo build --release -p streak }
 if ($LASTEXITCODE) { throw 'cargo build streak failed' }
 
+# Licenses: FFmpeg texts + generated THIRD_PARTY_NOTICES.txt (Rust crates via cargo-about, npm runtime packages, FFmpeg notice).
+if (-not (Get-Command cargo-about -ErrorAction SilentlyContinue)) { throw 'cargo-about missing: cargo install cargo-about --locked --features cli' }
+$lic = Join-Path $root 'target\licenses'
+Remove-Item $lic -Recurse -Force -ErrorAction SilentlyContinue
+New-Item -ItemType Directory $lic | Out-Null
+Copy-Item (Join-Path $root 'third_party\ffmpeg-n8.1-latest-win64-lgpl-shared-8.1\LICENSE.txt') (Join-Path $lic 'FFmpeg-LICENSE.txt')
+Copy-Item (Join-Path $root 'scripts\licenses\GPL-3.0.txt') $lic
+$notice = Join-Path $lic 'THIRD_PARTY_NOTICES.txt'
+$parts = @('Streak third-party notices', '', 'FFmpeg license texts: FFmpeg-LICENSE.txt (LGPLv3) and GPL-3.0.txt, next to this file.', '', (Get-Content (Join-Path $root 'scripts\licenses\ffmpeg-notice.txt') -Raw))
+foreach ($m in 'streak', 'streak-ui') {
+  $o = Join-Path $lic "about-$m.txt"
+  cargo about generate --config scripts\about.toml --manifest-path "crates\$m\Cargo.toml" scripts\about.hbs -o $o
+  if ($LASTEXITCODE) { throw "cargo about failed for $m" }
+  $parts += "`n#### Rust crates linked into $m.exe`n", (Get-Content $o -Raw)
+  Remove-Item $o
+}
+$parts += "`n#### npm packages bundled into the UI (@tauri-apps/api, @tauri-apps/plugin-dialog [MIT OR Apache-2.0], svelte, clsx, esm-env)`n"
+foreach ($f in 'svelte\LICENSE.md', '@tauri-apps\api\LICENSE-MIT', '@tauri-apps\api\LICENSE-APACHE-2.0', 'clsx\license', 'esm-env\LICENSE') {
+  $parts += "---- $f ----", (Get-Content (Join-Path $root "ui\node_modules\$f") -Raw), ''
+}
+$parts | Set-Content $notice -Encoding utf8
+
 # Extra files installed next to streak-ui.exe are added by installer/hooks.nsh via a generated include (avoids tauri-build copying onto running binaries).
 $files = @(Get-Item (Join-Path $root 'target\release\streak.exe')) +
+  @(Get-ChildItem $lic -File) +
   @(Get-ChildItem $ff -File | Where-Object { $_.Extension -eq '.dll' -or $_.Name -eq 'ffmpeg.exe' })
 $inst = Join-Path $root 'target\streak-files.nsh'
 $nsh = @('!macro STREAK_INSTALL_FILES') + ($files | ForEach-Object { "  File `"$($_.FullName)`"" }) + '!macroend' +
