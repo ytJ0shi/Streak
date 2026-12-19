@@ -18,7 +18,7 @@ They talk over a local named pipe (`\\.\pipe\streak`) with JSON messages.
 WGC monitor capture (D3D11 BGRA)
   → frame pacing (constant 30/60/120/144 fps)
   → GPU convert + scale (D3D11 VideoProcessor → NV12)
-  → HW encode via FFmpeg (hevc_amf default, h264_amf, av1_amf; NVENC/QSV later)
+  → HW encode via FFmpeg (hevc_amf default, h264_amf, av1_amf; NVENC via `*_nvenc`, see M8; QSV later)
   → encoded packets → ring buffer (RAM ≤1.5 GB while ≥3 GB free, else SSD file; live migration)
 Audio: WASAPI process loopback per track (Game, Discord, Music, Rest) + mic (mono → centred)
   → 48 kHz float → live Master mix → AAC-LC ~160 kbit/s per track
@@ -71,6 +71,7 @@ Known issues carried into M1:
 | M3 ✅ | Tray (design icons), toast hidden from capture (`WDA_EXCLUDEFROMCAPTURE`), save sound, autostart (HKCU Run), single instance, game detection (foreground exe, `PROCESS_QUERY_LIMITED_INFORMATION` only), live RAM↔SSD buffer migration, HDD warning, recycle-bin cleanup with favourites. Apple Music audio comes from `AMPLibraryAgent.exe` |
 | M4 ✅ | CS2 GSI events -> clip policy -> auto clips (`_auto.mp4`), markers as MP4 chapters + sidecar `.json` |
 | M5 ✅ | UI (`streak-ui.exe`, Tauri 2 + Svelte 5): status strip, all settings, clip library (thumbnails, hover preview, badges, favourites, live updates). V2 "Frost" theme default (Photon/Ember selectable). Recorder ↔ UI over `\\.\pipe\streak` (`streak-core::ipc`) |
-| M6 ✅ | Editor: trim, track volumes, export presets (Discord ≤20 MB, Nitro Basic ≤50 MB, YouTube, Original). Preview: `<video>` + WebAudio per track from remuxed `.m4a`s. Export and remux run the bundled `ffmpeg.exe` (LGPL build, shipped next to the exes) as a child process: decode → trim → amix with track gains → `h264_amf`/`hevc_amf`; "Original" = stream-copy cut that keeps all tracks |
+| M6 ✅ | Editor: trim, track volumes, export presets (Discord ≤20 MB, Nitro Basic ≤50 MB, YouTube, Original). Preview: `<video>` + WebAudio per track from remuxed `.m4a`s. Export and remux run the bundled `ffmpeg.exe` (LGPL build, shipped next to the exes) as a child process: decode → trim → amix with track gains → `h264`/`hevc` via NVENC/AMF by installed GPU, falling back to `*_mf`; "Original" = stream-copy cut that keeps all tracks |
 | M7 ✅ | V1 polish: per-user NSIS installer (Tauri bundler, user picks drive; ships `streak.exe`, `streak-ui.exe`, FFmpeg DLLs + `ffmpeg.exe`; clean uninstall), log files + crash resilience, toast/tray → open the clip in the editor, known nits |
-| Later | Fortnite auto-detection, KeyFraps layer, exclusive fullscreen, NVENC/QSV + release for friends, noise suppression |
+| M8 ⚠️ | NVENC. `GpuContext.vendor` (DXGI `VendorId`) drives `encoder = "auto"` (config; also `amf`/`nvenc`/`mf`): AMD → `*_amf`, NVIDIA → `*_nvenc`, then `*_mf` as last resort; a forced or failing encoder falls through the chain with a log line (NVENC AV1 → NVENC HEVC on pre-RTX 40). NVENC: D3D11 NV12 hw frames, preset p4, tune hq, rc vbr, no B-frames, fixed GOP, `forced-idr`, `no-scenecut` (same GOP-aligned buffer as AMF). NVENC is only checked for `nvcuda.dll`/`nvEncodeAPI64.dll` first (FFmpeg segfaults without them). Export picks nvenc/amf by adapter vendors (`-preset p5 -rc vbr`). `StatusInfo.encoder` shows e.g. "NVENC HEVC". **NVENC is untested on real NVIDIA hardware** (dev PC is AMD only) |
+| Later | Fortnite auto-detection, KeyFraps layer, exclusive fullscreen, QSV + release for friends, noise suppression |

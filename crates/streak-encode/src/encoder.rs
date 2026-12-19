@@ -1,5 +1,5 @@
-//! AMF encoder fed with D3D11 NV12 textures through an `AVHWDeviceContext` that wraps the capture device.
-use crate::config::EncoderConfig;
+//! AMF/NVENC encoder fed with D3D11 NV12 textures through an `AVHWDeviceContext` that wraps the capture device.
+use crate::config::{Backend, EncoderConfig, VideoCodec};
 use anyhow::{Context, Result, anyhow, bail};
 use bytes::Bytes;
 use rsmpeg::avcodec::{AVCodec, AVCodecContext};
@@ -201,8 +201,9 @@ struct EncoderCore {
 // SAFETY: the codec context is created on one thread and then used exclusively by the encoder thread.
 unsafe impl Send for EncoderCore {}
 
-/// AMF video encoder running on its own thread.
+/// Hardware video encoder running on its own thread.
 pub struct VideoEncoder {
+    label: String,
     handle: EncoderHandle,
     pool: Option<EncoderPool>,
     info: StreamInfo,
@@ -228,6 +229,63 @@ impl VideoEncoder {
             );
         }
         let (core, info) = open_encoder(device, &cfg)?;
+        Self::from_core(core, info, cfg, sink)
+    }
+
+    /// Like `new`, but tries `candidates` in order (see `encoder_candidates`), logging each failure,
+    /// and uses the first encoder that opens. `cfg.backend`/`cfg.codec` are overridden per candidate.
+    pub fn new_auto(
+        device: &ID3D11Device,
+        mut cfg: EncoderConfig,
+        candidates: &[(Backend, VideoCodec)],
+        sink: PacketSink,
+    ) -> Result<Self> {
+        if cfg.width == 0
+            || cfg.height == 0
+            || cfg.fps == 0
+            || !cfg.width.is_multiple_of(2)
+            || !cfg.height.is_multiple_of(2)
+        {
+            bail!(
+                "invalid encoder size/fps {}x{}@{}",
+                cfg.width,
+                cfg.height,
+                cfg.fps
+            );
+        }
+        let mut errors = Vec::new();
+        for (i, &(b, k)) in candidates.iter().enumerate() {
+            cfg.backend = b;
+            cfg.codec = k;
+            match open_encoder(device, &cfg) {
+                Ok((core, info)) => {
+                    if i > 0 {
+                        tracing::warn!(
+                            "using {} after failures: {}",
+                            k.encoder_name(b),
+                            errors.join("; ")
+                        );
+                    }
+                    return Self::from_core(core, info, cfg, sink);
+                }
+                Err(e) => {
+                    tracing::warn!("encoder {} unavailable: {e:#}", k.encoder_name(b));
+                    errors.push(format!("{}: {e:#}", k.encoder_name(b)));
+                }
+            }
+        }
+        bail!(
+            "no usable video encoder (unsupported GPU or missing driver; AMD AMF and NVIDIA NVENC are supported): {}",
+            errors.join("; ")
+        )
+    }
+
+    fn from_core(
+        core: EncoderCore,
+        info: StreamInfo,
+        cfg: EncoderConfig,
+        sink: PacketSink,
+    ) -> Result<Self> {
         let stats = Arc::new(AtomicStats::default());
         let pool = EncoderPool {
             frames: core._frames.clone(),
@@ -255,13 +313,14 @@ impl VideoEncoder {
             .context("spawn encoder thread")?;
         tracing::info!(
             "{} {}x{}@{} {} bit/s opened",
-            cfg.codec.encoder_name(),
+            cfg.codec.encoder_name(cfg.backend),
             cfg.width,
             cfg.height,
             cfg.fps,
             cfg.bitrate_bps
         );
         Ok(Self {
+            label: format!("{} {}", cfg.backend.label(), cfg.codec.label()),
             handle: EncoderHandle { tx, stats },
             pool: Some(pool),
             info,
@@ -280,6 +339,11 @@ impl VideoEncoder {
         self.pool
             .take()
             .expect("surface_pool() can only be taken once")
+    }
+
+    /// Human-readable name, e.g. "NVENC HEVC".
+    pub fn label(&self) -> &str {
+        &self.label
     }
 
     pub fn handle(&self) -> EncoderHandle {
@@ -314,7 +378,30 @@ impl Drop for VideoEncoder {
     }
 }
 
+/// FFmpeg's NVENC wrapper crashes (segfault) when the NVIDIA driver DLLs are missing, so check first.
+fn require_nvenc_driver() -> Result<()> {
+    use windows::Win32::Foundation::FreeLibrary;
+    use windows::Win32::System::LibraryLoader::LoadLibraryW;
+    use windows::core::w;
+    for (name, dll) in [
+        ("nvcuda.dll", w!("nvcuda.dll")),
+        ("nvEncodeAPI64.dll", w!("nvEncodeAPI64.dll")),
+    ] {
+        // SAFETY: loads a system DLL by name and immediately releases it again.
+        match unsafe { LoadLibraryW(dll) } {
+            Ok(h) => {
+                let _ = unsafe { FreeLibrary(h) };
+            }
+            Err(_) => bail!("{name} not found (no NVIDIA driver with NVENC)"),
+        }
+    }
+    Ok(())
+}
+
 fn open_encoder(device: &ID3D11Device, c: &EncoderConfig) -> Result<(EncoderCore, StreamInfo)> {
+    if c.backend == Backend::Nvenc {
+        require_nvenc_driver()?;
+    }
     // SAFETY: FFmpeg C API through rsmpeg; raw field writes follow the documented setup order
     // (set fields -> hw_frames_ctx -> avcodec_open2). The D3D11 device reference given to FFmpeg is owned
     // by the hw device context and released when it is freed.
@@ -342,11 +429,11 @@ fn open_encoder(device: &ID3D11Device, c: &EncoderConfig) -> Result<(EncoderCore
         frames.init().context("av_hwframe_ctx_init")?;
 
         // 3. codec context
-        let codec = AVCodec::find_encoder_by_name(&CString::new(c.codec.encoder_name())?)
+        let codec = AVCodec::find_encoder_by_name(&CString::new(c.codec.encoder_name(c.backend))?)
             .ok_or_else(|| {
                 anyhow!(
                     "encoder {} not found in this FFmpeg build",
-                    c.codec.encoder_name()
+                    c.codec.encoder_name(c.backend)
                 )
             })?;
         let mut ctx = AVCodecContext::new(&codec);
@@ -368,17 +455,34 @@ fn open_encoder(device: &ID3D11Device, c: &EncoderConfig) -> Result<(EncoderCore
         (*p).color_trc = ffi::AVCOL_TRC_BT709;
         (*p).flags |= ffi::AV_CODEC_FLAG_GLOBAL_HEADER as i32;
         ctx.set_hw_frames_ctx(frames.clone());
-        let mut opts = AVDictionary::new(c"usage", &CString::new(c.usage.amf_name())?, 0)
-            .set(c"quality", &CString::new(c.preset.amf_name())?, 0)
-            .set(c"rc", &CString::new(c.rate_control.amf_name())?, 0);
-        if c.codec == crate::VideoCodec::H264 {
+        let mut opts = match c.backend {
+            Backend::Amf => AVDictionary::new(c"usage", &CString::new(c.usage.amf_name())?, 0)
+                .set(c"quality", &CString::new(c.preset.amf_name())?, 0)
+                .set(c"rc", &CString::new(c.rate_control.amf_name())?, 0),
+            // Same fixed-GOP, no-B-frame structure as AMF so the GOP-aligned buffer logic is unchanged.
+            Backend::Nvenc => AVDictionary::new(c"preset", c"p4", 0)
+                .set(c"tune", c"hq", 0)
+                .set(c"rc", c"vbr", 0)
+                .set(c"forced-idr", c"1", 0)
+                .set(c"no-scenecut", c"1", 0)
+                .set(c"zerolatency", c"0", 0)
+                .set(c"bf", c"0", 0),
+            Backend::Mf => {
+                AVDictionary::new(c"rate_control", c"pc_vbr", 0).set(c"hw_encoding", c"1", 0)
+            }
+        };
+        if c.codec == VideoCodec::H264 && c.backend != Backend::Mf {
             opts = opts.set(c"profile", c"high", 0);
         }
         for (k, v) in &c.extra_options {
             opts = opts.set(&CString::new(k.as_str())?, &CString::new(v.as_str())?, 0);
         }
-        ctx.open(Some(opts))
-            .context("avcodec_open2 (is an AMD GPU/AMF driver available?)")?;
+        ctx.open(Some(opts)).with_context(|| {
+            format!(
+                "avcodec_open2 {} (GPU/driver support?)",
+                c.codec.encoder_name(c.backend)
+            )
+        })?;
 
         let p = ctx.as_mut_ptr();
         let extradata = if (*p).extradata.is_null() || (*p).extradata_size <= 0 {

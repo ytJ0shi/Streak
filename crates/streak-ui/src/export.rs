@@ -369,7 +369,23 @@ fn build_args(
     let k = video_kbps;
     let maxk = (f64::from(k) * 1.2) as u32;
     a.extend(["-c:v", enc].map(os));
-    if enc.ends_with("_amf") {
+    if enc.ends_with("_nvenc") {
+        a.extend(
+            [
+                "-preset".into(),
+                "p5".into(),
+                "-rc".into(),
+                "vbr".into(),
+                "-b:v".into(),
+                format!("{k}k"),
+                "-maxrate".into(),
+                format!("{maxk}k"),
+                "-bufsize".into(),
+                format!("{}k", maxk * 2),
+            ]
+            .map(os),
+        );
+    } else if enc.ends_with("_amf") {
         a.extend(
             [
                 "-usage".into(),
@@ -477,6 +493,56 @@ fn unique_path(dir: &Path, stem: &str, suffix: &str) -> PathBuf {
     p
 }
 
+/// GPU vendors of all DXGI adapters (adapter 0 first); `0x1002` AMD, `0x10DE` NVIDIA.
+fn adapter_vendors() -> Vec<u32> {
+    use windows::Win32::Graphics::Dxgi::{CreateDXGIFactory1, IDXGIFactory1};
+    let mut v = Vec::new();
+    // SAFETY: plain DXGI enumeration.
+    unsafe {
+        if let Ok(f) = CreateDXGIFactory1::<IDXGIFactory1>() {
+            let mut i = 0;
+            while let Ok(a) = f.EnumAdapters1(i) {
+                if let Ok(d) = a.GetDesc1() {
+                    v.push(d.VendorId);
+                }
+                i += 1;
+            }
+        }
+    }
+    v
+}
+
+/// Encoder attempts (name, hw decode) in order: hardware encoders of the installed GPUs (adapter 0's
+/// vendor first), each with and without d3d11va decode, then Media Foundation.
+fn encoder_chain(h265: bool) -> Vec<(&'static str, bool)> {
+    let (amf, nvenc, mf) = if h265 {
+        ("hevc_amf", "hevc_nvenc", "hevc_mf")
+    } else {
+        ("h264_amf", "h264_nvenc", "h264_mf")
+    };
+    let mut names: Vec<&'static str> = Vec::new();
+    for id in adapter_vendors() {
+        let n = match id {
+            0x10DE => nvenc,
+            0x1002 | 0x1022 => amf,
+            _ => continue,
+        };
+        if !names.contains(&n) {
+            names.push(n);
+        }
+    }
+    if names.is_empty() {
+        names.extend([amf, nvenc]);
+    }
+    let mut chain = Vec::new();
+    for n in names {
+        chain.push((n, true));
+        chain.push((n, false));
+    }
+    chain.push((mf, false));
+    chain
+}
+
 /// Tauri-independent export. `prog(progress, eta_s)` is monotonic. Returns (path, size).
 pub fn run_export(
     clips: &Path,
@@ -510,17 +576,15 @@ pub fn run_export(
         prog(p, eta);
     };
 
-    let chain: Vec<(&str, bool)> = if pl.copy {
+    let chain: Vec<(&'static str, bool)> = if pl.copy {
         vec![("copy", false)]
-    } else if pl.h265 {
-        vec![("hevc_amf", true), ("hevc_amf", false), ("hevc_mf", false)]
     } else {
-        vec![("h264_amf", true), ("h264_amf", false), ("h264_mf", false)]
+        encoder_chain(pl.h265)
     };
     let cleanup = || {
         let _ = std::fs::remove_file(&tmp);
     };
-    let mut ok: Option<(&str, bool)> = None;
+    let mut ok: Option<(&'static str, bool)> = None;
     let mut last_err = String::new();
     for (enc, hw) in chain {
         let args = build_args(&clip, &tmp, &req, &src, &pl, pl.video_kbps, enc, hw);

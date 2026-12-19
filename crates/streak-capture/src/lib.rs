@@ -20,7 +20,7 @@ mod pool;
 mod session;
 mod wgc;
 
-pub use gpu::GpuContext;
+pub use gpu::{GpuContext, GpuVendor};
 pub use monitors::{MonitorInfo, enumerate_monitors};
 pub use pool::{Nv12Frame, Nv12Pool, Surface, SurfacePool};
 pub use session::{CaptureConfig, CaptureSession, CaptureStats, FrameSink};

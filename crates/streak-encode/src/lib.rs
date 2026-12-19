@@ -1,4 +1,4 @@
-//! Video encoding (AMF via FFmpeg D3D11VA, on the capture device, no CPU readback) and MP4 muxing.
+//! Video encoding (AMF/NVENC via FFmpeg D3D11VA, on the capture device, no CPU readback) and MP4 muxing.
 //!
 //! Typical wiring (see `examples/record_5s.rs`):
 //! ```text
@@ -12,5 +12,7 @@ mod encoder;
 pub mod mux;
 
 pub use audio::{AudioEncoder, AudioHandle};
-pub use config::{EncoderConfig, Preset, RateControl, Usage, VideoCodec};
+pub use config::{
+    Backend, EncoderConfig, EncoderPref, Preset, RateControl, Usage, VideoCodec, encoder_candidates,
+};
 pub use encoder::{EncoderHandle, EncoderPool, EncoderStats, PacketSink, VideoEncoder};

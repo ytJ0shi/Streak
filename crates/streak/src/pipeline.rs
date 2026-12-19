@@ -6,9 +6,11 @@ use streak_capture::{
     CaptureConfig, CaptureSession, CaptureStats, GpuContext, MonitorInfo, enumerate_monitors,
 };
 use streak_core::buffer::ReplayBuffer;
-use streak_core::config::{Config, VideoCodec as CfgCodec};
+use streak_core::config::{Config, EncoderChoice, VideoCodec as CfgCodec};
 use streak_core::packet::{Packet, Rational, StreamInfo};
-use streak_encode::{EncoderConfig, EncoderStats, VideoCodec, VideoEncoder};
+use streak_encode::{
+    EncoderConfig, EncoderPref, EncoderStats, VideoCodec, VideoEncoder, encoder_candidates,
+};
 
 /// Last packet pushed into the buffer, used to keep pts continuous across pipeline restarts.
 #[derive(Default)]
@@ -52,6 +54,8 @@ pub struct Pipeline {
     pub monitor_name: String,
     /// Output size in pixels.
     pub size: (u32, u32),
+    /// Active encoder, e.g. "NVENC HEVC".
+    pub encoder_label: String,
 }
 
 /// Picks the configured monitor (falling back to primary) and logs all monitors.
@@ -134,7 +138,14 @@ impl Pipeline {
         let sink_cont = cont.clone();
         let sink_tb = tb.clone();
         let mut offset: Option<i64> = None;
-        let mut enc = VideoEncoder::new(
+        let pref = match cfg.encoder {
+            EncoderChoice::Auto => EncoderPref::Auto,
+            EncoderChoice::Amf => EncoderPref::Amf,
+            EncoderChoice::Nvenc => EncoderPref::Nvenc,
+            EncoderChoice::Mf => EncoderPref::Mf,
+        };
+        let candidates = encoder_candidates(pref, gpu.vendor, map_codec(cfg.codec));
+        let mut enc = VideoEncoder::new_auto(
             &gpu.device,
             EncoderConfig {
                 codec: map_codec(cfg.codec),
@@ -145,6 +156,7 @@ impl Pipeline {
                 gop_secs: 2.0,
                 ..Default::default()
             },
+            &candidates,
             Box::new(move |mut p: Packet| {
                 let mut c = sink_cont.lock().unwrap_or_else(|e| e.into_inner());
                 let off = *offset.get_or_insert_with(|| match (c.last, sink_tb.get()) {
@@ -175,6 +187,8 @@ impl Pipeline {
             .unwrap_or_else(|e| e.into_inner())
             .set_video(info.clone(), buffer);
 
+        let enc_label = enc.label().to_string();
+        tracing::info!("encoder: {enc_label}");
         let handle = enc.handle();
         let session = CaptureSession::start_with(
             gpu,
@@ -187,6 +201,7 @@ impl Pipeline {
             enc,
             monitor_name: monitor.name.clone(),
             size: (w, h),
+            encoder_label: enc_label,
         })
     }
 

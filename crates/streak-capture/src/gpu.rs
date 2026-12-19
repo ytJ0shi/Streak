@@ -7,6 +7,36 @@ use windows::Win32::Graphics::Direct3D11::*;
 use windows::Win32::Graphics::Dxgi::*;
 use windows::core::Interface;
 
+/// GPU vendor from the DXGI adapter `VendorId`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum GpuVendor {
+    Amd,
+    Nvidia,
+    Intel,
+    Other(u32),
+}
+
+impl GpuVendor {
+    pub fn from_vendor_id(id: u32) -> Self {
+        match id {
+            0x1002 | 0x1022 => Self::Amd,
+            0x10DE => Self::Nvidia,
+            0x8086 => Self::Intel,
+            o => Self::Other(o),
+        }
+    }
+
+    /// Vendor of DXGI adapter `index` (None if it can't be queried).
+    pub fn of_adapter(index: u32) -> Option<Self> {
+        // SAFETY: plain DXGI enumeration.
+        unsafe {
+            let factory: IDXGIFactory1 = CreateDXGIFactory1().ok()?;
+            let adapter = factory.EnumAdapters1(index).ok()?;
+            Some(Self::from_vendor_id(adapter.GetDesc1().ok()?.VendorId))
+        }
+    }
+}
+
 /// D3D11 device + immediate context, created with BGRA and VIDEO support on the adapter that drives
 /// a given monitor. Multithread protection is enabled because capture, conversion and the encoder's
 /// D3D11VA layer use it from different threads.
@@ -14,6 +44,7 @@ pub struct GpuContext {
     pub device: ID3D11Device,
     pub context: ID3D11DeviceContext,
     pub adapter_name: String,
+    pub vendor: GpuVendor,
 }
 
 impl GpuContext {
@@ -32,6 +63,7 @@ impl GpuContext {
                 .position(|&c| c == 0)
                 .unwrap_or(desc.Description.len());
             let adapter_name = String::from_utf16_lossy(&desc.Description[..end]);
+            let vendor = GpuVendor::from_vendor_id(desc.VendorId);
             let mut device = None;
             let mut context = None;
             D3D11CreateDevice(
@@ -52,13 +84,14 @@ impl GpuContext {
             let mt: ID3D11Multithread = device.cast()?;
             let _ = mt.SetMultithreadProtected(true);
             tracing::info!(
-                "D3D11 device on {adapter_name} for monitor {}",
+                "D3D11 device on {adapter_name} ({vendor:?}) for monitor {}",
                 monitor.name
             );
             Ok(Self {
                 device,
                 context,
                 adapter_name,
+                vendor,
             })
         }
     }
