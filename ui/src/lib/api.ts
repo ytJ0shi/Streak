@@ -4,7 +4,7 @@ import { listen } from "@tauri-apps/api/event";
 export type EventAction = "Off" | "Marker" | "AutoSave";
 export type Config = {
   buffer_seconds: number; fps: number; resolution: "Native" | "P900" | "P720";
-  codec: "Hevc" | "H264" | "Av1"; quality: "Tiny" | "Low" | "Medium" | "High" | "Max" | "Custom";
+  codec: "Hevc" | "H264" | "Av1"; encoder?: "auto" | "amf" | "nvenc" | "mf"; quality: "Tiny" | "Low" | "Medium" | "High" | "Max" | "Custom";
   custom_bitrate_kbps: number; monitor: number; capture_cursor: boolean; hotkey_save: string;
   clips_dir: string | null; ram_limit_mb: number; min_free_ram_mb: number;
   audio: { game_apps: string[]; discord_apps: string[]; music_apps: string[]; mic_enabled: boolean; mic_device: string | null; bitrate_kbps: number; mic_channel?: "auto" | "left" | "right" | "mix"; mic_gain_db?: number };
@@ -18,7 +18,7 @@ export type Config = {
 export type Status = {
   paused: boolean; game: string | null; buffer_filled_s: number; buffer_max_s: number; backend: string;
   buffer_ram_mb: number; buffer_disk_mb: number; width: number; height: number; fps: number;
-  cpu_percent: number; working_set_mb: number; audio_ok: boolean; cs2_events: boolean; last_clip: string | null; state?: string;
+  cpu_percent: number; working_set_mb: number; audio_ok: boolean; cs2_events: boolean; last_clip: string | null; state?: string; encoder?: string;
 };
 export type Monitor = { index: number; name: string; width: number; height: number; refresh_hz: number; primary: boolean };
 export type Estimate = { video_kbps: number; total_kbps: number; mb_per_min: number; buffer_ram_mb: number; clip30_mb: number; out_w: number; out_h: number };

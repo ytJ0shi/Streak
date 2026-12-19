@@ -97,3 +97,16 @@
   </div>
   <div class="sub" style="margin-top:10px;font-size:11.5px">Includes 6 audio tracks at {cfg.audio.bitrate_kbps} kbps.{st.est ? ` Output ${st.est.out_w}×${st.est.out_h}.` : ""}</div>
 </Card>
+
+<Card title="Advanced" sub="Encoder used for recording. Auto picks the right one for your GPU.">
+  <div class="row" style="gap:14px;align-items:center">
+    <span class="lbl">Encoder</span>
+    <div class="seg">
+      {#each [["auto", "Auto"], ["amf", "AMD AMF"], ["nvenc", "NVIDIA NVENC"], ["mf", "Windows Media Foundation"]] as [id, name]}
+        <button class:on={(cfg.encoder ?? "auto") === id} onclick={() => (cfg.encoder = id as typeof cfg.encoder)}>{name}</button>
+      {/each}
+    </div>
+    {#if st.status?.encoder}<span class="tag acc">Active: {st.status.encoder}</span>{/if}
+  </div>
+  <div class="sub" style="margin-top:8px;font-size:11.5px">Changes apply after the recorder restarts. If the chosen encoder isn't available, Streak falls back automatically.</div>
+</Card>

@@ -33,6 +33,18 @@ impl Resolution {
     }
 }
 
+/// Which hardware encoder family records the replay buffer.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum EncoderChoice {
+    /// Pick by GPU vendor (AMD -> AMF, NVIDIA -> NVENC), falling back to Media Foundation.
+    #[default]
+    Auto,
+    Amf,
+    Nvenc,
+    Mf,
+}
+
 /// Video codec used for the replay buffer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
 pub enum VideoCodec {
@@ -277,6 +289,8 @@ pub struct Config {
     pub fps: u32,
     pub resolution: Resolution,
     pub codec: VideoCodec,
+    /// Encoder family (`auto`, `amf`, `nvenc`, `mf`).
+    pub encoder: EncoderChoice,
     pub quality: QualityPreset,
     pub custom_bitrate_kbps: u32,
     /// Monitor index; 0 = primary.
@@ -351,6 +365,7 @@ impl Default for Config {
             fps: 60,
             resolution: Resolution::Native,
             codec: VideoCodec::Hevc,
+            encoder: EncoderChoice::Auto,
             quality: QualityPreset::Medium,
             custom_bitrate_kbps: 12_000,
             monitor: 0,

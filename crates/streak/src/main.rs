@@ -1034,6 +1034,10 @@ fn main() -> Result<()> {
                             audio_ok: apipe.is_some(),
                             cs2_events: cs2.is_some(),
                             last_clip: last_clip.as_ref().map(|p| p.display().to_string()),
+                            encoder: pipe
+                                .as_ref()
+                                .map(|p| p.encoder_label.clone())
+                                .unwrap_or_default(),
                             state: if paused {
                                 "paused"
                             } else if pipe.is_none() {

@@ -57,6 +57,9 @@ pub struct StatusInfo {
     /// `"recording"`, `"paused"` or `"recovering"` (pipeline restarting after an error).
     #[serde(default)]
     pub state: String,
+    /// Active video encoder, e.g. `"NVENC HEVC"` / `"AMF HEVC"`.
+    #[serde(default)]
+    pub encoder: String,
 }
 
 #[cfg(test)]
