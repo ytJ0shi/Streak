@@ -18,16 +18,17 @@
   const cfg = $derived(st.cfg!);
   let game = $state<"cs2" | "fortnite">("cs2");
   const g = $derived(cfg.games[game]);
-  const FN_STATE: Record<string, string> = { off: "Off", waiting: "Waiting for a match", in_match: "In a match", dead: "Eliminated" };
-  const FN_EVENTS = ["kill", "multikill", "death"];
-  const ALL_EVENTS: ["kill" | "headshot" | "multikill" | "ace" | "death", string, string, string][] = [
+  const FN_STATE: Record<string, string> = { off: "Off", waiting: "Waiting for a match", in_match: "In a match", won: "Victory", dead: "Eliminated" };
+  const FN_EVENTS = ["kill", "multikill", "death", "victory"];
+  const ALL_EVENTS: ["kill" | "headshot" | "multikill" | "ace" | "death" | "victory", string, string, string][] = [
     ["kill", "Kill", "Every confirmed kill", "kill"],
     ["headshot", "Headshot", "Kill by headshot", "headshot"],
     ["multikill", "Multikill", "2+ kills in a short streak", "multikill"],
     ["ace", "Ace", "5 kills in a round", "multikill"],
     ["death", "Death", "When you are killed", "death"],
+    ["victory", "Victory Royale", "When you win the match", "flag"],
   ];
-  const EVENTS = $derived(game === "fortnite" ? ALL_EVENTS.filter((e) => FN_EVENTS.includes(e[0])) : ALL_EVENTS);
+  const EVENTS = $derived(game === "fortnite" ? ALL_EVENTS.filter((e) => FN_EVENTS.includes(e[0])) : ALL_EVENTS.filter((e) => e[0] !== "victory"));
   const ACTIONS: [EventAction, string][] = [["Off", "Off"], ["Marker", "Marker"], ["AutoSave", "Auto-save"]];
   const pct = (v: number, lo: number, hi: number) => ((v - lo) / (hi - lo)) * 100;
 </script>
@@ -43,6 +44,7 @@
         <div class="seg">{#each ACTIONS as [a, label]}<button class:on={g[key] === a} disabled={!g.enabled} onclick={() => (g[key] = a)}>{label}</button>{/each}</div>
       </div>
     {/each}
+    <div class="sub" style="font-size:11.5px;margin-top:6px">Auto-save writes a clip during play. On weaker PCs this can cause brief frame drops; use Marker to save only by hotkey.</div>
   </Card>
   <div class="col" style="gap:12px">
     {#if game === "fortnite"}

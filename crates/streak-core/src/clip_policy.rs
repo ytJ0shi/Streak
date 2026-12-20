@@ -13,6 +13,8 @@ pub enum EventKind {
     Multikill(u32),
     Ace,
     Death,
+    /// Won the match (Battle Royale).
+    Victory,
 }
 
 /// A recorded event on the QPC timeline.
@@ -63,6 +65,7 @@ impl ClipPolicy {
             EventKind::Multikill(_) => self.cfg.multikill,
             EventKind::Ace => self.cfg.ace,
             EventKind::Death => self.cfg.death,
+            EventKind::Victory => self.cfg.victory,
         }
     }
 
@@ -188,6 +191,21 @@ mod tests {
         assert!(p.poll(s(107)).is_none());
         let c = p.poll(s(108)).unwrap();
         assert_eq!(c.end_us, s(102));
+    }
+
+    #[test]
+    fn victory_merges_with_prior_kill() {
+        let mut p = ClipPolicy::new(
+            GameEventsConfig {
+                victory: EventAction::AutoSave,
+                ..Default::default()
+            },
+            120,
+        );
+        p.on_event(EventKind::Kill, s(100));
+        p.on_event(EventKind::Victory, s(103));
+        let c = p.poll(s(108)).unwrap();
+        assert_eq!((c.start_us, c.end_us, c.events.len()), (s(90), s(108), 2));
     }
 
     #[test]

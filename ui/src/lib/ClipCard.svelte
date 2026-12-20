@@ -27,7 +27,7 @@
     for (const k of c.markers) m[k.kind] = (m[k.kind] ?? 0) + 1;
     return m;
   });
-  const BADGES: [string, string][] = [["kill", "kill"], ["headshot", "headshot"], ["multikill", "multikill"], ["ace", "multikill"], ["death", "death"]];
+  const BADGES: [string, string][] = [["kill", "kill"], ["headshot", "headshot"], ["multikill", "multikill"], ["ace", "multikill"], ["death", "death"], ["victory", "flag"]];
   const mmss = (s: number) => `${Math.floor(s / 60)}:${String(Math.floor(s % 60)).padStart(2, "0")}`;
   const mb = (b: number) => (b >= 1073741824 ? `${(b / 1073741824).toFixed(1)} GB` : `${Math.round(b / 1048576)} MB`);
   function when(ms: number) {

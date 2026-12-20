@@ -128,6 +128,17 @@ impl SaveWorker {
         let settings = Arc::new(Mutex::new(worker_settings(cfg)));
         let (events, count, shared) = (events.clone(), pending.clone(), settings.clone());
         std::thread::spawn(move || {
+            // Saving happens while a game runs: background mode lowers this thread's CPU, I/O and
+            // memory priority so the game wins over the clip write.
+            // SAFETY: pseudo-handle of the current thread; the mode only affects this thread.
+            if let Err(e) = unsafe {
+                windows::Win32::System::Threading::SetThreadPriority(
+                    windows::Win32::System::Threading::GetCurrentThread(),
+                    windows::Win32::System::Threading::THREAD_MODE_BACKGROUND_BEGIN,
+                )
+            } {
+                tracing::warn!("save worker: background priority: {e}");
+            }
             while let Ok(job) = rx.recv() {
                 let (dir, cleanup_max) = shared.lock().unwrap_or_else(|e| e.into_inner()).clone();
                 write_job(job, &dir, cleanup_max, &events);
@@ -174,6 +185,7 @@ fn marker_title(k: EventKind) -> String {
         EventKind::Multikill(n) => format!("Multikill {n}"),
         EventKind::Ace => "Ace".into(),
         EventKind::Death => "Death".into(),
+        EventKind::Victory => "Victory Royale".into(),
     }
 }
 
@@ -184,6 +196,7 @@ fn marker_json(k: EventKind) -> &'static str {
         EventKind::Multikill(_) => "\"multikill\"",
         EventKind::Ace => "\"ace\"",
         EventKind::Death => "\"death\"",
+        EventKind::Victory => "\"victory\"",
     }
 }
 
@@ -419,6 +432,7 @@ fn parse_fake_events(s: &str) -> Vec<(Duration, EventKind)> {
                 "headshot" => EventKind::Headshot,
                 "ace" => EventKind::Ace,
                 "death" => EventKind::Death,
+                "victory" => EventKind::Victory,
                 _ => EventKind::Multikill(k.strip_prefix("multikill")?.parse().ok()?),
             };
             Some((Duration::from_secs_f64(t.parse().ok()?), kind))

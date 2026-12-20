@@ -63,6 +63,7 @@ pub struct FortniteCtl {
     pub scale_pct: Arc<AtomicU32>,
     tracker: Arc<Mutex<FortniteKillTracker>>,
     dead: Arc<AtomicBool>,
+    won: Arc<AtomicBool>,
     tailer: Option<FortniteLogTailer>,
 }
 
@@ -73,6 +74,7 @@ impl FortniteCtl {
             scale_pct: Arc::new(AtomicU32::new(cfg.games.fortnite_hud_scale)),
             tracker: Arc::default(),
             dead: Arc::default(),
+            won: Arc::default(),
             tailer: None,
         }
     }
@@ -105,11 +107,25 @@ impl FortniteCtl {
         if self.tailer.is_some() {
             return;
         }
-        let (tracker, dead) = (self.tracker.clone(), self.dead.clone());
+        let (tracker, dead, won) = (
+            self.tracker.clone(),
+            self.dead.clone(),
+            self.won.clone(),
+        );
         let r = FortniteLogTailer::start(None, move |ev| match ev {
             FortniteLogEvent::MatchStarted | FortniteLogEvent::MatchEnded => {
                 dead.store(false, Ordering::Relaxed);
+                won.store(false, Ordering::Relaxed);
                 tracker.lock().unwrap_or_else(|e| e.into_inner()).reset();
+            }
+            FortniteLogEvent::Victory => {
+                won.store(true, Ordering::Relaxed);
+                let _ = tx.send(GameEvent {
+                    game: FORTNITE,
+                    kind: EventKind::Victory,
+                    ts_us: streak_games::now_us(),
+                    detail: None,
+                });
             }
             FortniteLogEvent::Died => {
                 dead.store(true, Ordering::Relaxed);
@@ -131,6 +147,7 @@ impl FortniteCtl {
         self.tailer = None;
         self.gate.store(false, Ordering::Relaxed);
         self.dead.store(false, Ordering::Relaxed);
+        self.won.store(false, Ordering::Relaxed);
     }
 
     /// Mirrors the tailer's alive-in-match flag into the capture gate. Call every main-loop tick.
@@ -142,11 +159,12 @@ impl FortniteCtl {
         self.gate.store(on, Ordering::Relaxed);
     }
 
-    /// `"off"`, `"waiting"`, `"in_match"` or `"dead"`.
+    /// `"off"`, `"waiting"`, `"in_match"`, `"won"` or `"dead"`.
     pub fn state(&self) -> &'static str {
         match &self.tailer {
             None => "off",
             Some(t) if t.hud_active() => "in_match",
+            Some(_) if self.won.load(Ordering::Relaxed) => "won",
             Some(_) if self.dead.load(Ordering::Relaxed) => "dead",
             Some(_) => "waiting",
         }
