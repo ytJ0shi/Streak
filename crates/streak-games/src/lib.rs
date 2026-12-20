@@ -1,8 +1,13 @@
 //! Game integrations (currently CS2 Game State Integration). Official GSI only: no hooks, no memory reads.
 mod events;
+mod fortnite;
 mod gsi_cfg;
 mod listener;
 
+pub use fortnite::{
+    FortniteKillTracker, FortniteLogEvent, FortniteLogParser, FortniteLogTailer, FortnitePhase,
+    LogFollower, default_log_path as fortnite_log_path,
+};
 pub use gsi_cfg::{
     CFG_NAME, cfg_status, find_cfg_dir, gen_token, install_cfg, installed_cfg, pick_port,
     uninstall_cfg,

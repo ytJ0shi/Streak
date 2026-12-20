@@ -253,16 +253,37 @@ impl Default for GsiConfig {
 }
 
 /// Settings for supported games.
-#[derive(Debug, Clone, PartialEq, Default, Serialize, Deserialize)]
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct GamesConfig {
     pub cs2: GameEventsConfig,
+    /// Fortnite: kill/multikill/death only (headshot/ace are unused).
+    pub fortnite: GameEventsConfig,
+    /// Fortnite HUD Scale setting in percent (50..=150), needed to locate the elimination counter.
+    pub fortnite_hud_scale: u32,
     pub gsi: GsiConfig,
+}
+
+impl Default for GamesConfig {
+    fn default() -> Self {
+        Self {
+            cs2: GameEventsConfig::default(),
+            fortnite: GameEventsConfig {
+                headshot: EventAction::Off,
+                ace: EventAction::Off,
+                ..Default::default()
+            },
+            fortnite_hud_scale: 100,
+            gsi: GsiConfig::default(),
+        }
+    }
 }
 
 impl GamesConfig {
     pub fn validate(&mut self) {
         self.cs2.validate();
+        self.fortnite.validate();
+        self.fortnite_hud_scale = self.fortnite_hud_scale.clamp(50, 150);
         if self.gsi.port == 0 {
             self.gsi.port = GsiConfig::default().port;
         }
@@ -547,6 +568,19 @@ mod tests {
         };
         cfg.save_to(&path).unwrap();
         assert_eq!(Config::load_or_create_at(&path).unwrap(), cfg);
+    }
+
+    #[test]
+    fn fortnite_defaults_and_old_config() {
+        let cfg: Config = toml::from_str("[games.cs2]\nkill = \"Off\"\n").unwrap();
+        assert!(cfg.games.fortnite.enabled);
+        assert_eq!(cfg.games.fortnite.kill, EventAction::AutoSave);
+        assert_eq!(cfg.games.fortnite.headshot, EventAction::Off);
+        assert_eq!(cfg.games.fortnite_hud_scale, 100);
+        let mut c = cfg;
+        c.games.fortnite_hud_scale = 500;
+        c.validate();
+        assert_eq!(c.games.fortnite_hud_scale, 150);
     }
 
     #[test]

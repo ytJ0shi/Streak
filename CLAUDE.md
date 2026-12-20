@@ -9,7 +9,7 @@
 ## Hard rules
 - Never inject into, hook, or read/write memory of game processes. The only allowed handle to a game process is `PROCESS_QUERY_LIMITED_INFORMATION` to read its exe name (game detection); no other access rights. Never log keystrokes.
 - Before supporting a new game, write `docs/anticheat/<game>.md` and get it reviewed.
-- Capture-path code must stay GPU-resident (no CPU readback of frames).
+- Capture-path code must stay GPU-resident (no CPU readback of frames). Approved exception: the small Fortnite HUD ROI (~8 KB) for event detection, read back non-blocking and only while the log-derived gate says the player is alive in a match.
 - Anything visible on screen from Streak itself (toasts) uses `WDA_EXCLUDEFROMCAPTURE`.
 - Build `streak` and `streak-ui` in separate cargo invocations: building both in one command unifies rsmpeg features and the resulting `streak.exe` fails at startup ("entry point not found"). The installer is built with `scripts/package.ps1` (output: `target\release\bundle\nsis\Streak_<ver>_x64-setup.exe`).
 - Logs: `%LOCALAPPDATA%\Streak\logs`.

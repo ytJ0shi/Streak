@@ -15,6 +15,7 @@
 pub mod clock;
 mod convert;
 mod gpu;
+pub mod hud;
 mod monitors;
 mod pool;
 mod session;
@@ -23,4 +24,6 @@ mod wgc;
 pub use gpu::{GpuContext, GpuVendor};
 pub use monitors::{MonitorInfo, enumerate_monitors};
 pub use pool::{Nv12Frame, Nv12Pool, Surface, SurfacePool};
-pub use session::{CaptureConfig, CaptureSession, CaptureStats, FrameSink};
+pub use session::{
+    CaptureConfig, CaptureSession, CaptureStats, FrameSink, HUD_INTERVAL_US, HudHook,
+};
