@@ -4,6 +4,7 @@
 mod audio;
 mod autostart;
 mod game;
+mod games_rt;
 mod hotkey;
 mod ipc_server;
 mod pipeline;
@@ -14,6 +15,7 @@ mod tray;
 
 use anyhow::{Context, Result};
 use audio::{AudioContinuity, AudioPipeline, SharedAudioContinuity};
+use games_rt::{FortniteCtl, Policies};
 use global_hotkey::hotkey::HotKey;
 use global_hotkey::{GlobalHotKeyEvent, GlobalHotKeyManager, HotKeyState};
 use pipeline::{Continuity, Pipeline, SharedContinuity, SharedStreams, Streams};
@@ -299,7 +301,7 @@ fn trigger_save(
     buffer: &Arc<ReplayBuffer>,
     cfg: &Config,
     worker: &SaveWorker,
-    policy: &ClipPolicy,
+    policy: &Policies,
     game: Option<String>,
     events: &Sender<SaveEvent>,
 ) -> bool {
@@ -314,7 +316,7 @@ fn trigger_save(
         return false;
     };
     trim_to_common_end(&mut clip);
-    let markers = clip_markers(&clip, policy);
+    let markers = clip_markers(&clip, |a, b| policy.markers_in(a, b));
     worker.submit(Job {
         clip,
         game,
@@ -324,29 +326,35 @@ fn trigger_save(
     true
 }
 
-fn clip_markers(clip: &ClipData, policy: &ClipPolicy) -> Vec<Marker> {
+fn clip_markers(clip: &ClipData, markers_in: impl Fn(i64, i64) -> Vec<Marker>) -> Vec<Marker> {
     match (
         clip_start_us(clip),
         clip.packets.iter().map(|p| p.ts_us).max(),
     ) {
-        (Some(a), Some(b)) => policy.markers_in(a, b),
+        (Some(a), Some(b)) => markers_in(a, b),
         _ => Vec::new(),
     }
 }
 
 /// Queues an auto clip for a finished policy request.
-fn queue_auto_clip(buffer: &ReplayBuffer, worker: &SaveWorker, policy: &ClipPolicy, ac: &AutoClip) {
+fn queue_auto_clip(
+    buffer: &ReplayBuffer,
+    worker: &SaveWorker,
+    policy: &ClipPolicy,
+    game: &str,
+    ac: &AutoClip,
+) {
     let Some(mut clip) = buffer.snapshot_range(ac.start_us, ac.end_us) else {
         tracing::warn!("auto clip: nothing buffered for the requested range");
         return;
     };
     trim_to_common_end(&mut clip);
-    let markers = clip_markers(&clip, policy);
+    let markers = clip_markers(&clip, |a, b| policy.markers_in(a, b));
     let summary = summarize(&markers);
     tracing::info!("auto clip: {summary}, {} marker(s)", markers.len());
     worker.submit(Job {
         clip,
-        game: Some("CS2".into()),
+        game: Some(game.into()),
         auto: Some(summary),
         markers,
     });
@@ -685,12 +693,15 @@ struct Changes {
     hotkey: bool,
     autostart: bool,
     buffer_len: bool,
-    policy: bool,
+    policy_cs2: bool,
+    policy_fortnite: bool,
     worker: bool,
     storage_restart: bool,
     capture: bool,
     audio: bool,
     cs2_enabled: bool,
+    fortnite_enabled: bool,
+    fortnite_hud: bool,
 }
 
 fn diff_config(a: &Config, b: &Config) -> Changes {
@@ -698,7 +709,9 @@ fn diff_config(a: &Config, b: &Config) -> Changes {
         hotkey: a.hotkey_save != b.hotkey_save,
         autostart: a.general.autostart != b.general.autostart,
         buffer_len: a.buffer_seconds != b.buffer_seconds,
-        policy: a.buffer_seconds != b.buffer_seconds || a.games.cs2 != b.games.cs2,
+        policy_cs2: a.buffer_seconds != b.buffer_seconds || a.games.cs2 != b.games.cs2,
+        policy_fortnite: a.buffer_seconds != b.buffer_seconds
+            || a.games.fortnite != b.games.fortnite,
         worker: a.resolved_clips_dir() != b.resolved_clips_dir()
             || a.storage.cleanup_enabled != b.storage.cleanup_enabled
             || a.storage.cleanup_max_gb != b.storage.cleanup_max_gb,
@@ -714,6 +727,8 @@ fn diff_config(a: &Config, b: &Config) -> Changes {
             || a.capture_cursor != b.capture_cursor,
         audio: a.audio != b.audio,
         cs2_enabled: a.games.cs2.enabled != b.games.cs2.enabled,
+        fortnite_enabled: a.games.fortnite.enabled != b.games.fortnite.enabled,
+        fortnite_hud: a.games.fortnite_hud_scale != b.games.fortnite_hud_scale,
     }
 }
 
@@ -787,7 +802,10 @@ fn main() -> Result<()> {
     let streams: SharedStreams = Arc::new(Mutex::new(Streams::default()));
     let acont: SharedAudioContinuity = Arc::new(Mutex::new(AudioContinuity::default()));
     let mut sup = Supervisor::new();
-    let mut pipe = match Pipeline::start(&cfg, &buffer, &cont, &streams) {
+    let (game_tx, game_rx) = channel::<GameEvent>();
+    let mut fortnite = FortniteCtl::new(&cfg);
+    let hud_hook = fortnite.hook(game_tx.clone());
+    let mut pipe = match Pipeline::start(&cfg, &buffer, &cont, &streams, Some(hud_hook.clone())) {
         Ok(p) => {
             sup.started = Some(Instant::now());
             Some(p)
@@ -853,8 +871,7 @@ fn main() -> Result<()> {
     let mut recovering = pipe.is_none();
     let mut last_tooltip_size = None;
 
-    let (game_tx, game_rx) = channel::<GameEvent>();
-    let mut policy = ClipPolicy::new(cfg.games.cs2.clone(), cfg.buffer_seconds);
+    let mut policy = Policies::new(&cfg);
     let fake_events = std::env::var("STREAK_DEBUG_FAKE_EVENTS")
         .map(|s| parse_fake_events(&s))
         .unwrap_or_default();
@@ -868,6 +885,9 @@ fn main() -> Result<()> {
     {
         cs2 = Some(i);
         cs2_restart = restart;
+    }
+    if cfg.games.fortnite.enabled && fake_events.is_empty() {
+        fortnite.start(game_tx.clone());
     }
     let hk_label = hotkey::hotkey_label(&cfg.hotkey_save);
     let mut size = pipe.as_ref().map(|p| p.size);
@@ -962,18 +982,23 @@ fn main() -> Result<()> {
             }
         }
         while let Ok(e) = game_rx.try_recv() {
-            policy.on_event(e.kind, e.ts_us);
+            policy.on_event(e.game, e.kind, e.ts_us);
         }
         while fake_events
             .get(fake_next)
             .is_some_and(|(t, _)| fake_start.elapsed() >= *t)
         {
             tracing::info!("debug fake event {:?}", fake_events[fake_next].1);
-            policy.on_event(fake_events[fake_next].1, streak_games::now_us());
+            policy.on_event(
+                games_rt::CS2,
+                fake_events[fake_next].1,
+                streak_games::now_us(),
+            );
             fake_next += 1;
         }
-        if let Some(ac) = policy.poll(streak_games::now_us()) {
-            queue_auto_clip(&buffer, &worker, &policy, &ac);
+        fortnite.sync_gate();
+        while let Some((game, ac)) = policy.poll(streak_games::now_us()) {
+            queue_auto_clip(&buffer, &worker, policy.for_game(game), game, &ac);
         }
         if debug_pending.is_some_and(|t| Instant::now() >= t) {
             debug_pending = None;
@@ -1033,6 +1058,7 @@ fn main() -> Result<()> {
                             working_set_mb: (sys::working_set_bytes() >> 20) as u32,
                             audio_ok: apipe.is_some(),
                             cs2_events: cs2.is_some(),
+                            fortnite_state: fortnite.state().into(),
                             last_clip: last_clip.as_ref().map(|p| p.display().to_string()),
                             encoder: pipe
                                 .as_ref()
@@ -1222,9 +1248,29 @@ fn main() -> Result<()> {
                             }
                             applied.push("buffer length");
                         }
-                        if ch.policy {
-                            policy = ClipPolicy::new(cfg.games.cs2.clone(), cfg.buffer_seconds);
+                        if ch.policy_cs2 || ch.policy_fortnite {
+                            let fresh = Policies::new(&cfg);
+                            if ch.policy_cs2 {
+                                policy.cs2 = fresh.cs2;
+                            }
+                            if ch.policy_fortnite {
+                                policy.fortnite = fresh.fortnite;
+                            }
                             applied.push("game events");
+                        }
+                        if ch.fortnite_hud {
+                            fortnite
+                                .scale_pct
+                                .store(cfg.games.fortnite_hud_scale, Ordering::Relaxed);
+                            applied.push("Fortnite HUD scale");
+                        }
+                        if ch.fortnite_enabled {
+                            if cfg.games.fortnite.enabled {
+                                fortnite.start(game_tx.clone());
+                            } else {
+                                fortnite.stop();
+                            }
+                            applied.push("Fortnite events");
                         }
                         if ch.worker {
                             worker.update(&cfg);
@@ -1366,7 +1412,7 @@ fn main() -> Result<()> {
             }
             if pipe.is_none() {
                 pipe = sup.try_restart("pipeline", || {
-                    Pipeline::start(&cfg, &buffer, &cont, &streams)
+                    Pipeline::start(&cfg, &buffer, &cont, &streams, Some(hud_hook.clone()))
                 });
             }
 
@@ -1439,6 +1485,7 @@ fn main() -> Result<()> {
     tracing::info!("shutting down");
     drop(tray);
     drop(manager);
+    fortnite.stop();
     if let Some(mut i) = cs2.take() {
         i.stop();
     }
@@ -1475,7 +1522,7 @@ mod tests {
         b.fps = if a.fps == 60 { 30 } else { 60 };
         b.audio.bitrate_kbps += 16;
         let c = diff_config(&a, &b);
-        assert!(c.buffer_len && c.policy && c.capture && c.audio);
-        assert!(!c.hotkey && !c.worker && !c.cs2_enabled);
+        assert!(c.buffer_len && c.policy_cs2 && c.policy_fortnite && c.capture && c.audio);
+        assert!(!c.hotkey && !c.worker && !c.cs2_enabled && !c.fortnite_enabled && !c.fortnite_hud);
     }
 }

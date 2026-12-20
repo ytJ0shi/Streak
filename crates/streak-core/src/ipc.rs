@@ -27,7 +27,10 @@ pub fn read_line_capped(r: &mut impl std::io::BufRead) -> std::io::Result<Option
         return Ok(None);
     }
     if buf.len() as u64 > MAX_LINE {
-        return Err(std::io::Error::new(std::io::ErrorKind::InvalidData, "line too long"));
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            "line too long",
+        ));
     }
     String::from_utf8(buf)
         .map(Some)
@@ -79,6 +82,9 @@ pub struct StatusInfo {
     pub audio_ok: bool,
     /// Whether the CS2 integration is installed and listening.
     pub cs2_events: bool,
+    /// Fortnite detection: `"off"`, `"waiting"` (for a match), `"in_match"` or `"dead"`. Empty from older builds.
+    #[serde(default)]
+    pub fortnite_state: String,
     /// Full path of the most recently saved clip.
     pub last_clip: Option<String>,
     /// `"recording"`, `"paused"` or `"recovering"` (pipeline restarting after an error).
@@ -94,7 +100,10 @@ mod tests {
     #[test]
     fn line_cap() {
         let mut ok = std::io::Cursor::new(b"abc\n".to_vec());
-        assert_eq!(super::read_line_capped(&mut ok).unwrap().as_deref(), Some("abc\n"));
+        assert_eq!(
+            super::read_line_capped(&mut ok).unwrap().as_deref(),
+            Some("abc\n")
+        );
         let mut big = std::io::Cursor::new(vec![b'a'; (super::MAX_LINE as usize) + 10]);
         assert!(super::read_line_capped(&mut big).is_err());
     }

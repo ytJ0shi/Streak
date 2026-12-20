@@ -2,21 +2,95 @@
 use crate::clock;
 use crate::convert::Converter;
 use crate::gpu::GpuContext;
+use crate::hud::{ElimCounter, HudProbe};
 use crate::monitors::{MonitorInfo, enumerate_monitors};
 use crate::pool::{Nv12Frame, Nv12Pool, SurfacePool};
 use crate::wgc::Wgc;
 use anyhow::{Context, Result, anyhow, bail};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, SyncSender, sync_channel};
 use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Duration;
 use windows::Win32::Foundation::{CloseHandle, HANDLE};
+use windows::Win32::Graphics::Direct3D11::ID3D11Texture2D;
 use windows::Win32::System::Threading::*;
 use windows::Win32::System::WinRT::{RO_INIT_MULTITHREADED, RoInitialize};
 
 /// Receives every paced frame on the pacing thread. Must be quick (hand off, don't encode inline).
 pub type FrameSink = Box<dyn FnMut(Nv12Frame) + Send>;
+
+/// Optional Fortnite HUD reader driven from the pacing loop. While `gate` is true the elimination
+/// counter ROI (a few KB) is sampled at most every [`HUD_INTERVAL_US`]; nothing else changes in the
+/// capture path while it is false.
+#[derive(Clone)]
+pub struct HudHook {
+    /// True while the local player is alive in a match.
+    pub gate: Arc<AtomicBool>,
+    /// Fortnite HUD scale in percent (100 = default).
+    pub scale_pct: Arc<AtomicU32>,
+    /// Called on the pacing thread with `(new kills, frame timestamp)`; the timestamp is on the same
+    /// timeline as the encoded frames ([`clock::now_us`]). Must be quick.
+    pub on_kills: Arc<dyn Fn(u32, i64) + Send + Sync>,
+}
+
+/// Minimum spacing between HUD samples (4 Hz).
+pub const HUD_INTERVAL_US: i64 = 250_000;
+
+struct HudState {
+    hook: HudHook,
+    probe: HudProbe,
+    counter: ElimCounter,
+    active: bool,
+    last_us: i64,
+    warned: bool,
+}
+
+impl HudState {
+    fn new(gpu: &GpuContext, hook: HudHook) -> Self {
+        Self {
+            hook,
+            probe: HudProbe::new(gpu),
+            counter: ElimCounter::new(),
+            active: false,
+            last_us: i64::MIN,
+            warned: false,
+        }
+    }
+
+    fn tick(&mut self, tex: &ID3D11Texture2D, ts_us: i64) {
+        if !self.hook.gate.load(Ordering::Relaxed) {
+            self.active = false;
+            return;
+        }
+        if !self.active {
+            self.active = true;
+            self.counter.reset();
+            self.probe.reset();
+            self.last_us = i64::MIN;
+        }
+        if self.last_us != i64::MIN && ts_us - self.last_us < HUD_INTERVAL_US {
+            return;
+        }
+        self.last_us = ts_us;
+        self.probe
+            .set_hud_scale(self.hook.scale_pct.load(Ordering::Relaxed) as f32 / 100.0);
+        match self.probe.sample(tex, ts_us) {
+            Ok(Some(s)) => {
+                if let Some(k) = self.counter.on_sample(s.value) {
+                    (self.hook.on_kills)(k, s.ts_us);
+                }
+            }
+            Ok(None) => {}
+            Err(e) => {
+                if !self.warned {
+                    self.warned = true;
+                    tracing::warn!("HUD probe failed: {e:#}");
+                }
+            }
+        }
+    }
+}
 
 #[derive(Debug, Clone)]
 pub struct CaptureConfig {
@@ -121,8 +195,19 @@ impl CaptureSession {
     pub fn start_with(
         gpu: Arc<GpuContext>,
         config: CaptureConfig,
+        pool: Box<dyn SurfacePool>,
+        sink: FrameSink,
+    ) -> Result<Self> {
+        Self::start_with_hud(gpu, config, pool, sink, None)
+    }
+
+    /// Like [`CaptureSession::start_with`], with an optional HUD reader hook.
+    pub fn start_with_hud(
+        gpu: Arc<GpuContext>,
+        config: CaptureConfig,
         mut pool: Box<dyn SurfacePool>,
         mut sink: FrameSink,
+        hud: Option<HudHook>,
     ) -> Result<Self> {
         if config.fps == 0 || config.fps > 1000 {
             bail!("fps must be 1..=1000, got {}", config.fps);
@@ -176,6 +261,7 @@ impl CaptureSession {
                     &t_shared,
                     pool.as_mut(),
                     sink.as_mut(),
+                    hud,
                 );
                 if let Err(e) = r {
                     tracing::error!("capture stopped: {e:#}");
@@ -351,7 +437,9 @@ fn pacing_loop(
     shared: &Shared,
     pool: &mut dyn SurfacePool,
     sink: &mut (dyn FnMut(Nv12Frame) + Send),
+    hud: Option<HudHook>,
 ) -> Result<()> {
+    let mut hud = hud.map(|h| HudState::new(gpu, h));
     let c = &shared.counters;
     let fps = cfg.fps as i64;
     let sleeper = Sleeper::new();
@@ -414,6 +502,10 @@ fn pacing_loop(
             conv = Converter::new(&gpu.device, &gpu.context, src_size, out, cfg.fps)
                 .context("rebuild converter")?;
             wgc.recreate(src_size)?;
+        }
+
+        if let Some(h) = &mut hud {
+            h.tick(&latest.tex, tick_us(n));
         }
 
         let Some(surface) = pool.acquire() else {

@@ -12,13 +12,15 @@ export type Config = {
   storage: { buffer_dir: string | null; cleanup_enabled: boolean; cleanup_max_gb: number };
   games: {
     cs2: { enabled: boolean; kill: EventAction; headshot: EventAction; multikill: EventAction; ace: EventAction; death: EventAction; pre_seconds: number; post_seconds: number; merge_seconds: number };
+    fortnite: { enabled: boolean; kill: EventAction; headshot: EventAction; multikill: EventAction; ace: EventAction; death: EventAction; pre_seconds: number; post_seconds: number; merge_seconds: number };
+    fortnite_hud_scale: number;
     gsi: { port: number; token: string | null };
   };
 };
 export type Status = {
   paused: boolean; game: string | null; buffer_filled_s: number; buffer_max_s: number; backend: string;
   buffer_ram_mb: number; buffer_disk_mb: number; width: number; height: number; fps: number;
-  cpu_percent: number; working_set_mb: number; audio_ok: boolean; cs2_events: boolean; last_clip: string | null; state?: string; encoder?: string;
+  cpu_percent: number; working_set_mb: number; audio_ok: boolean; cs2_events: boolean; fortnite_state?: "" | "off" | "waiting" | "in_match" | "dead"; last_clip: string | null; state?: string; encoder?: string;
 };
 export type Monitor = { index: number; name: string; width: number; height: number; refresh_hz: number; primary: boolean };
 export type Estimate = { video_kbps: number; total_kbps: number; mb_per_min: number; buffer_ram_mb: number; clip30_mb: number; out_w: number; out_h: number };

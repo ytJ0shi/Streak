@@ -17,7 +17,7 @@ Never: DLL injection, graphics hooks (OBS-style game capture), memory reads, pro
 | Game | Anti-cheat | Status | File |
 |---|---|---|---|
 | CS2 | VAC / VAC Live | Supported in v1 (GSI events) | [cs2.md](cs2.md) |
-| Fortnite | Easy Anti-Cheat | Hotkey-only in v1 | [fortnite.md](fortnite.md) |
+| Fortnite | Easy Anti-Cheat | Events via log + HUD reading (M9) | [fortnite.md](fortnite.md) |
 | Valorant | Riot Vanguard (kernel) | Not yet | [valorant.md](valorant.md) |
 | Rainbow Six Siege | BattlEye | Not yet | [r6.md](r6.md) |
 

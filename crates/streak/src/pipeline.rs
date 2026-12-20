@@ -3,7 +3,8 @@
 use anyhow::{Context, Result, bail};
 use std::sync::{Arc, Mutex, OnceLock};
 use streak_capture::{
-    CaptureConfig, CaptureSession, CaptureStats, GpuContext, MonitorInfo, enumerate_monitors,
+    CaptureConfig, CaptureSession, CaptureStats, GpuContext, HudHook, MonitorInfo,
+    enumerate_monitors,
 };
 use streak_core::buffer::ReplayBuffer;
 use streak_core::config::{Config, EncoderChoice, VideoCodec as CfgCodec};
@@ -112,6 +113,7 @@ impl Pipeline {
         buffer: &Arc<ReplayBuffer>,
         cont: &SharedContinuity,
         streams: &SharedStreams,
+        hud: Option<HudHook>,
     ) -> Result<Pipeline> {
         let monitor = pick_monitor(cfg)?;
         let (w, h) = cfg.resolution.target_size(monitor.width, monitor.height);
@@ -190,11 +192,12 @@ impl Pipeline {
         let enc_label = enc.label().to_string();
         tracing::info!("encoder: {enc_label}");
         let handle = enc.handle();
-        let session = CaptureSession::start_with(
+        let session = CaptureSession::start_with_hud(
             gpu,
             cap_cfg,
             Box::new(enc.surface_pool()),
             Box::new(move |f| handle.submit(f)),
+            hud,
         )?;
         Ok(Pipeline {
             session,
