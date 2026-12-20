@@ -1,24 +1,50 @@
 # Fortnite – Easy Anti-Cheat
 
+Research date: 2026-12-20. Epic help pages returned 403 to our fetcher; those claims are from search snippets (*unverified*).
+
 ## Anti-cheat
-- Easy Anti-Cheat with a kernel driver (Epic anti-cheat update, 2025-02-27). One older article names BattlEye; it looks outdated.
-- Epic's help article "Will I be banned if I use third-party software with Fortnite?" says Epic cannot rule on individual tools and does not support third-party software (*search snippet, page not fetched*).
-- Bans target game modification and cheat software running during play. No reports found of bans for screen recorders or overlay windows.
+- Easy Anti-Cheat with kernel driver (Epic update 2025-02-27), plus statistical/ML detection. Tournament PCs additionally need Secure Boot, TPM, IOMMU. No BattlEye in Fortnite (older mentions are outdated).
+- Epic help "Will I be banned if I use third-party software with Fortnite?": Epic cannot say whether a given tool leads to a ban and does not support third-party software, use at own risk. Bans are based on "technical evidence", not suspicion (*unverified, snippet*).
+- EAC errors ("Game Security Violation") are tied to outdated/insecure background software, not to capture tools (*unverified*).
+- No report found of bans for screen recorders, overlays or clippers (Medal, Overwolf, OBS are widely used).
 
-## Event source
-- No official live API for eliminations.
-- Options for later:
-  1. Image analysis of Streak's own captured frames (small screen region, a few checks per second on the GPU). Never touches the game. **Preferred.**
-  2. Audio cue detection on the captured game track.
-  3. Post-match `.replay` parsing (community FortniteReplayReader). Officially unsupported, and too late for a replay buffer.
-- How Medal detects Fortnite events: unknown.
+## Event sources (ranked)
+1. **Screen analysis of our own WGC frames.** Never touches the game. Fits all hard rules. Needs GPU-side work (see below). Works in every mode and with Streamer Mode. Risk: low. Cost: per-resolution templates, HUD-scale tuning, Epic UI changes each season.
+2. **Audio cues** on the game's WASAPI loopback track (elimination / knock / victory stingers). Cheap, no frames needed, but sounds are mixed with gunfire and music, vary per season, and don't distinguish knock vs elim reliably. Best as a confirmation signal for #1. Risk: low.
+3. **Local `.replay` parsing** (`%LOCALAPPDATA%\FortniteGame\Saved\Demos`; FortniteReplayDecompressor exposes kill-feed/elimination events with timestamps). Medal says most of its auto-clip games build on the game's replay system (*Medal support article, Fortnite not named*). Not confirmed that the file is flushed incrementally or readable mid-match; known parsers work on finished files. Reading a file is not touching the process, but the format is unsupported and changes every patch. Risk: low (file read), reliability unknown. **Worth a 30-minute experiment**: tail a replay during a match and see whether elimination chunks appear.
+4. **`FortniteGame.log`** (`%LOCALAPPDATA%\FortniteGame\Saved\Logs`). Official docs only describe it as a support log. No source confirms it logs eliminations or match start/end; one old community tool (`fortlogreader`, stale since 2021) claims to read it. Unknown until we tail a real match. Risk: low (file read).
+5. **Overwolf GEP** (`kill`, `knockout`, `knockedout`, `killed`, `killer`, `revived`, `death`, `matchStart/End`, generic `"won"`, `"2kill"`...). Source is the game client via Overwolf's own integration (with Epic/EAC cooperation, *inferred*). Only available inside Overwolf apps; not usable by a native Rust app. **Rejected.**
+6. **Epic APIs / UEFN telemetry / Discord RPC / Game Bar.** No public live elimination feed found. Discord presence is coarse status only. Not usable for per-event clips. Rejected for events (Discord RPC could at most mark in-match state).
+7. **NVIDIA Highlights SDK.** Now legacy/unsupported, driver-side integration, not available to third parties. **Rejected.**
+8. **Memory/network/hooking of any kind.** **Rejected** (hard rule).
 
-## v1 decision
-Hotkey only. Auto-detection is a later milestone. Before then, update this file with fresh research.
+## Competitors
+- Medal: detects Elimination, Multi-Elim, Knockout, Victory Royale, Headshot. Method not published; support article says Streamer Mode obfuscates information it uses and that most games rely on the replay system (*partial*).
+- Outplayed: Overwolf GEP (above). SteelSeries Moments, Insights.gg: method unpublished. None expose an API to third parties.
+
+## Screen analysis feasibility (*HUD details from experience, unverified; validate with captures*)
+- Candidates: elimination counter (top right, digits), "ELIMINATED <name>" and knock text (lower-centre, white/yellow text), Victory Royale banner (large centre, yellow), spectate/death screen (distinct layout).
+- All are anchored to screen edges/centre, so ROI scales with resolution; HUD Scale setting (and 21:9 / 4:3 stretched) shifts them. Calibrate per-user from one sample or support a few presets.
+- Counter delta (digit change) is the most robust "elimination" signal; banner text distinguishes knock vs elim.
+- GPU-resident: crop+downscale ROI in a D3D11 compute/video-processor pass, read back only a tiny (e.g. 64×32 luma) buffer a few times per second. Readback of a few KB is far from full-frame CPU readback; **needs user sign-off against the "no CPU readback" rule** or a fully GPU-side match returning a scalar.
+- Streamer-mode / spectating / replay viewing and cosmetic HUD changes cause false positives; gate on foreground exe + match phase.
+
+## Recommendation
+Do not rely on one source. Build the detector as a trait with pluggable sources. Phase 1: run the cheap local experiments (replay tail, log tail) to see if any gives real-time events. If yes, use it as primary and screen analysis as optional. If no, ship screen analysis of the elimination counter + Victory Royale banner (confirmed by audio cue), eliminations first, knock/death later.
 
 ## Risk
-Capture/audio/hotkey: low. Detection option 1: low (no game interaction). Option 3: unclear (unsupported by Epic).
+- Screen analysis, audio, file reads: low; no game-process access. Epic gives no guarantee for any third-party tool.
+- Replay/log formats unsupported and fragile across patches.
+- Per-season HUD changes will break templates; needs versioned templates.
+- Per rules, review this file before any Fortnite-specific detection ships.
 
 ## Sources
-- fortnite.com/news/fortnite-anti-cheat-update-february-27-2025
-- epicgames.com help: third-party software and bans (snippet)
+- https://www.fortnite.com/news/fortnite-anti-cheat-update-february-27-2025 (403 to fetcher; snippet)
+- https://www.fortnite.com/news/new-fortnite-anti-cheat-pc-requirements-and-latest-legal-action (snippet)
+- https://www.epicgames.com/help/c-202300000001636/c-202300000001720/will-i-be-banned-if-i-use-third-party-software-with-fortnite-a202300000016487 (snippet)
+- https://www.epicgames.com/help/c-202300000001639/c-202300000001736/a202300000015740 (snippet)
+- https://dev.overwolf.com/ow-native/live-game-data-gep/supported-games/fortnite (fetched)
+- https://support.medal.tv/support/solutions/articles/48001167701 (fetched); https://medal.tv/developer/fortnite (snippet)
+- https://fortnitereplaydecompressor.readthedocs.io/en/latest/overview/ (fetched)
+- https://developer.nvidia.com/highlights (snippet, legacy SDK)
+- https://www.epicgames.com/help/c-34254770/c-44323472/a10267324 (log location, snippet)
