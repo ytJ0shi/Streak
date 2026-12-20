@@ -18,6 +18,15 @@ Research date: 2026-12-20. Epic help pages returned 403 to our fetcher; those cl
 7. **NVIDIA Highlights SDK.** Now legacy/unsupported, driver-side integration, not available to third parties. **Rejected.**
 8. **Memory/network/hooking of any kind.** **Rejected** (hard rule).
 
+## Local test (2026-12-20, one Solo BR match, file sizes polled every 2 s)
+- `.replay`: 0 bytes for the whole match, written at match end (~8 s after death). **Not usable for live events** (#3 out for live; post-match only).
+- `FortniteGame.log`: written live (grows every few seconds). Timestamps are UTC. Useful lines:
+  - `LogBattleRoyaleGamePhaseLogic: HandleGamePhaseChanged ... NewPhase = EAthenaGamePhase::Aircraft` / `::SafeZones` → match start / in progress.
+  - `LogPlayerKills: HandlePlayerStateChanged : <other player>` → view switched to another player = **local player died** (matched the user's death to the second).
+  - `LogDemo: StopDemo` → match over for the local player. `LogEOSPresence ... RichText=[... – N übrig]` → players left (localised).
+- **No log line for the user's own eliminations** (checked the window of a known kill). Eliminations need screen analysis (#1) and/or audio (#2).
+- So: log = match state + death (cheap, reliable gate); screen/audio = eliminations, knocks, Victory Royale.
+
 ## Competitors
 - Medal: detects Elimination, Multi-Elim, Knockout, Victory Royale, Headshot. Method not published; support article says Streamer Mode obfuscates information it uses and that most games rely on the replay system (*partial*).
 - Outplayed: Overwolf GEP (above). SteelSeries Moments, Insights.gg: method unpublished. None expose an API to third parties.
@@ -30,7 +39,7 @@ Research date: 2026-12-20. Epic help pages returned 403 to our fetcher; those cl
 - Streamer-mode / spectating / replay viewing and cosmetic HUD changes cause false positives; gate on foreground exe + match phase.
 
 ## Recommendation
-Do not rely on one source. Build the detector as a trait with pluggable sources. Phase 1: run the cheap local experiments (replay tail, log tail) to see if any gives real-time events. If yes, use it as primary and screen analysis as optional. If no, ship screen analysis of the elimination counter + Victory Royale banner (confirmed by audio cue), eliminations first, knock/death later.
+Do not rely on one source; build the detector with pluggable sources. Local test done (see above): tail `FortniteGame.log` for match phase, death and match end, and use it to gate everything else. Eliminations and Victory Royale come from screen analysis of the elimination counter + banner (optionally confirmed by audio cue); knocks later.
 
 ## Risk
 - Screen analysis, audio, file reads: low; no game-process access. Epic gives no guarantee for any third-party tool.
