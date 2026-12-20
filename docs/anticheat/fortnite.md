@@ -25,6 +25,10 @@ Research date: 2026-12-20. Epic help pages returned 403 to our fetcher; those cl
   - `LogPlayerKills: HandlePlayerStateChanged : <other player>` → view switched to another player = **local player died** (matched the user's death to the second).
   - `LogDemo: StopDemo` → match over for the local player. `LogEOSPresence ... RichText=[... – N übrig]` → players left (localised).
 - **No log line for the user's own eliminations** (checked the window of a known kill). Eliminations need screen analysis (#1) and/or audio (#2).
+- HUD from a manual clip of that match (1920×1080, default HUD scale, German client), verified at a known kill:
+  - Top right, left of the minimap: three right-aligned rows of white digits with an icon to their right. Row 1 = eliminations (skull icon, 6 → 7 at the kill), row 2 = players left (person icon, 13 → 12), row 3 = storm timer. Digits area at about x 1500–1590, y 35–135. **Primary signal: row 1 increments.**
+  - Lower centre (about y 785–860): "ELIMINIERUNG!" banner with the victim's name plate, about 2–3 s. Text is localised; use it as confirmation only.
+  - Right of centre: "+800 EP ELIMINIERUNG" XP popup. Left: kill-feed line. Both localised and cosmetic; not used.
 - So: log = match state + death (cheap, reliable gate); screen/audio = eliminations, knocks, Victory Royale.
 
 ## Competitors
