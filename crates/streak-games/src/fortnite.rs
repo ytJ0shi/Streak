@@ -17,6 +17,7 @@ use streak_core::clip_policy::EventKind;
 pub enum FortniteLogEvent {
     MatchStarted,
     Died,
+    Victory,
     MatchEnded,
 }
 
@@ -26,12 +27,34 @@ pub enum FortnitePhase {
     Idle,
     Alive,
     Dead,
+    /// Won the match (Victory Royale); no `Died` follows.
+    Won,
 }
 
 const PHASE_MARK: &str = "HandleGamePhaseChanged.";
 const NEW_PHASE: &str = "NewPhase = EAthenaGamePhase::";
 const STATE_CHANGED: &str = "LogPlayerKills: HandlePlayerStateChanged : ";
 const VIEW_CHANGED: &str = "LogPlayerKills: HandleViewModelChanged : ";
+
+const ROUND_WON: &str = "ClientNotifyRoundWon";
+const VICTORY_CROWN: &str = "ClientApplyItemAbilitySet - [AS_VictoryCrown";
+const RICH_TEXT: &str = "RichText=[";
+
+/// Players left from a presence line like `RichText=[Battle Royale ... Solo – 1 übrig]`
+/// (localized; the last integer in the text). Only for Battle Royale texts.
+fn presence_players_left(line: &str) -> Option<u32> {
+    let i = line.find(RICH_TEXT)? + RICH_TEXT.len();
+    let text = &line[i..];
+    let text = &text[..text.find(']')?];
+    if !text.starts_with("Battle Royale") {
+        return None;
+    }
+    let end = text.rfind(|c: char| c.is_ascii_digit())? + 1;
+    let start = text[..end]
+        .rfind(|c: char| !c.is_ascii_digit())
+        .map_or(0, |k| k + 1);
+    text[start..end].parse().ok()
+}
 
 /// Pure line-by-line state machine.
 #[derive(Debug, Default)]
@@ -89,6 +112,14 @@ impl FortniteLogParser {
                 _ => {}
             }
             return None;
+        }
+        if self.phase == FortnitePhase::Alive
+            && (line.contains(ROUND_WON)
+                || line.contains(VICTORY_CROWN)
+                || presence_players_left(line) == Some(1))
+        {
+            self.phase = FortnitePhase::Won;
+            return Some(FortniteLogEvent::Victory);
         }
         if line.contains("LogDemo: StopDemo") && self.phase != FortnitePhase::Idle {
             self.phase = FortnitePhase::Idle;
@@ -348,6 +379,12 @@ mod tests {
     const STOP: &str =
         "[2026.12.20-16.59.58:268][ 43]LogDemo: StopDemo: Demo  stopped at frame 53798";
 
+    const CROWN: &str = "[2026.12.20-18.41.01:830][975]LogFort: FortPlayerController::ClientApplyItemAbilitySet - [AS_VictoryCrown_BrightCalm] for Player [LocalPlayer.123] Account [abc]";
+    const ROUND_WON_LINE: &str = "[2026.12.20-18.41.01:833][975]LogBrightCalm: [3a5b] ClientNotifyRoundWon: round-won received on client; x";
+    const PRES_1: &str = "[2026.12.20-18.41.02:752][ 10]LogEOSSDK: LogEOSPresence: Updating Presence to [Online]. Status=[x] RichText=[Battle Royale Build Unranked Solo – 1 übrig]";
+    const PRES_5: &str = "[2026.12.20-18.40.02:752][ 10]LogEOSSDK: LogEOSPresence: Updating Presence to [Online]. RichText=[Battle Royale Build Unranked Solo – 5 übrig]";
+    const PRES_LOBBY_1: &str = "[2026.12.20-18.40.02:752][ 10]LogEOSSDK: RichText=[Lobby Solo 1]";
+
     fn run(lines: &[&str]) -> (Vec<FortniteLogEvent>, FortniteLogParser) {
         let mut p = FortniteLogParser::default();
         let ev = lines.iter().filter_map(|l| p.feed_line(l)).collect();
@@ -370,6 +407,41 @@ mod tests {
         let (ev, p) = run(&[WARMUP, VIEW, LOCAL, LOCAL, BUS, SAFE, ENEMY, ENEMY]);
         assert_eq!(ev.len(), 2);
         assert_eq!(p.phase(), FortnitePhase::Dead);
+    }
+
+    #[test]
+    fn victory_once_and_no_death_after() {
+        use FortniteLogEvent::*;
+        for first in [CROWN, ROUND_WON_LINE, PRES_1] {
+            let (ev, p) = run(&[
+                WARMUP, VIEW, LOCAL, BUS, SAFE, PRES_5, first, CROWN, ROUND_WON_LINE, PRES_1,
+                ENEMY,
+            ]);
+            assert_eq!(ev, vec![MatchStarted, Victory]);
+            assert_eq!(p.phase(), FortnitePhase::Won);
+            let (ev, _) = run(&[WARMUP, VIEW, LOCAL, BUS, first, ENEMY, STOP]);
+            assert_eq!(ev, vec![MatchStarted, Victory, MatchEnded]);
+        }
+    }
+
+    #[test]
+    fn no_victory_on_loss_or_outside_match() {
+        use FortniteLogEvent::*;
+        let (ev, _) = run(&[WARMUP, VIEW, LOCAL, BUS, PRES_5, PRES_LOBBY_1, ENEMY, STOP]);
+        assert_eq!(ev, vec![MatchStarted, Died, MatchEnded]);
+        let (ev, _) = run(&[PRES_1, CROWN, ROUND_WON_LINE]);
+        assert!(ev.is_empty());
+        // after death no victory either
+        let (ev, _) = run(&[WARMUP, VIEW, LOCAL, BUS, ENEMY, PRES_1]);
+        assert_eq!(ev, vec![MatchStarted, Died]);
+    }
+
+    #[test]
+    fn presence_parsing() {
+        assert_eq!(presence_players_left(PRES_1), Some(1));
+        assert_eq!(presence_players_left(PRES_5), Some(5));
+        assert_eq!(presence_players_left(PRES_LOBBY_1), None);
+        assert_eq!(presence_players_left("RichText=[Battle Royale Solo]"), None);
     }
 
     #[test]

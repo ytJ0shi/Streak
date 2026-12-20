@@ -21,7 +21,7 @@
     try { await startRecorder(); setTimeout(refreshStatus, 1500); setTimeout(refreshStatus, 3500); } catch (e) { msg = String(e); }
   }
   const s = $derived(st.status);
-  const FN: Record<string, string> = { waiting: "Waiting for match", in_match: "In match", dead: "Eliminated" };
+  const FN: Record<string, string> = { waiting: "Waiting for match", in_match: "In match", won: "Victory", dead: "Eliminated" };
   const fn = $derived(s?.game === "Fortnite" ? FN[s.fortnite_state ?? ""] : undefined);
 </script>
 <div class="glass md strip">

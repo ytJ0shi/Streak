@@ -202,6 +202,8 @@ pub struct GameEventsConfig {
     pub multikill: EventAction,
     pub ace: EventAction,
     pub death: EventAction,
+    /// Won the match (Fortnite only; unused for CS2).
+    pub victory: EventAction,
     /// Seconds before the first event included in an auto clip (1..=120).
     pub pre_seconds: u32,
     /// Seconds after the last event included in an auto clip (0..=60).
@@ -219,6 +221,7 @@ impl Default for GameEventsConfig {
             multikill: EventAction::AutoSave,
             ace: EventAction::AutoSave,
             death: EventAction::Marker,
+            victory: EventAction::Off,
             pre_seconds: 10,
             post_seconds: 5,
             merge_seconds: 5,
@@ -257,7 +260,7 @@ impl Default for GsiConfig {
 #[serde(default)]
 pub struct GamesConfig {
     pub cs2: GameEventsConfig,
-    /// Fortnite: kill/multikill/death only (headshot/ace are unused).
+    /// Fortnite: kill/multikill/death/victory only (headshot/ace are unused).
     pub fortnite: GameEventsConfig,
     /// Fortnite HUD Scale setting in percent (50..=150), needed to locate the elimination counter.
     pub fortnite_hud_scale: u32,
@@ -271,6 +274,7 @@ impl Default for GamesConfig {
             fortnite: GameEventsConfig {
                 headshot: EventAction::Off,
                 ace: EventAction::Off,
+                victory: EventAction::AutoSave,
                 ..Default::default()
             },
             fortnite_hud_scale: 100,
