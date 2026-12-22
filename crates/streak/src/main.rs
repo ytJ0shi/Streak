@@ -1036,6 +1036,7 @@ fn main() -> Result<()> {
             want_save = true;
         }
 
+        let mut quit = false;
         let mut cmds: Vec<Cmd> = tray
             .as_ref()
             .map(tray::Tray::poll)
@@ -1130,6 +1131,11 @@ fn main() -> Result<()> {
                     Request::ReloadConfig => {
                         do_reload = true;
                         ack = Some(m.reply);
+                    }
+                    Request::Quit => {
+                        tracing::info!("quit requested over IPC");
+                        quit = true;
+                        let _ = m.reply.send(Response::Ok);
                     }
                 },
                 Cmd::Tray(a) => match a {
@@ -1354,6 +1360,10 @@ fn main() -> Result<()> {
         {
             t.set_state(tray::TrayState::Saving);
         }
+        // After the save above, so a hotkey press from this tick is still written.
+        if quit {
+            break 'main;
+        }
 
         while let Ok(ev) = ev_rx.try_recv() {
             if let Some(t) = &mut tray {
@@ -1526,7 +1536,7 @@ fn main() -> Result<()> {
         }
     }
     let t = Instant::now();
-    while worker.busy() && t.elapsed() < Duration::from_secs(15) {
+    while worker.busy() && t.elapsed() < Duration::from_secs(60) {
         std::thread::sleep(Duration::from_millis(100));
     }
     buffer.shutdown();

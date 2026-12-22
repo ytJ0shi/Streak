@@ -102,14 +102,18 @@ pub fn set_dpi_aware() {
 pub fn acquire_single_instance() -> bool {
     use windows::Win32::Foundation::{ERROR_ALREADY_EXISTS, GetLastError};
     use windows::Win32::System::Threading::CreateMutexW;
-    use windows::core::w;
+    use windows::core::HSTRING;
     // Debug aid for side-by-side test runs.
     if std::env::var_os("STREAK_DEBUG_MULTI").is_some() {
         return true;
     }
     // SAFETY: static name; the handle is intentionally leaked for the process lifetime.
     unsafe {
-        match CreateMutexW(None, false, w!("Local\\StreakSingleInstance")) {
+        match CreateMutexW(
+            None,
+            false,
+            &HSTRING::from(streak_core::ipc::RECORDER_MUTEX),
+        ) {
             Ok(_h) => GetLastError() != ERROR_ALREADY_EXISTS,
             Err(_) => true,
         }

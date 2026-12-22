@@ -8,6 +8,7 @@ mod ipc_client;
 mod library;
 mod media;
 mod sys;
+mod update;
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
@@ -69,6 +70,8 @@ struct UiSettings {
     window_effect: String,
     /// `"frost"` (default), `"photon"` or `"ember"`.
     theme: String,
+    /// Check for updates when the UI opens. Absent = on; `None` from the frontend keeps the stored value.
+    auto_update_check: Option<bool>,
 }
 
 fn sanitize(s: &mut UiSettings) {
@@ -130,6 +133,9 @@ fn get_ui_settings() -> UiSettings {
 fn set_ui_settings(win: WebviewWindow, settings: UiSettings) -> Result<UiSettings, String> {
     let mut s = settings;
     sanitize(&mut s);
+    s.auto_update_check = s
+        .auto_update_check
+        .or_else(|| load_ui_settings().auto_update_check);
     let p = ui_path().ok_or("APPDATA is not set")?;
     if let Some(d) = p.parent() {
         std::fs::create_dir_all(d).map_err(|e| e.to_string())?;
@@ -308,9 +314,12 @@ fn main() {
             }
         }))
         .plugin(tauri_plugin_dialog::init())
+        // No capability grants updater permissions: the webview only reaches `update::*`.
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .manage(PendingOpen::default())
         .manage(library::Library::default())
         .manage(export::Exports::default())
+        .manage(update::Pending::default())
         .setup(move |app| {
             request_open(app.handle(), &argv);
             if let Some(w) = app.get_webview_window("main") {
@@ -346,6 +355,8 @@ fn main() {
             export::export_estimate,
             export::export_start,
             export::export_cancel,
+            update::update_check,
+            update::update_install,
         ])
         .run(tauri::generate_context!())
         .expect("error while running Streak UI");

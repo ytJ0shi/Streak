@@ -1,4 +1,6 @@
 # Builds the UI, release binaries and the per-user NSIS installer. Output path is printed at the end.
+# With TAURI_SIGNING_PRIVATE_KEY set (key or path to it) the installer is also signed (<installer>.sig) for
+# in-app updates; without it the build is unsigned.
 param([switch]$SkipRecorderBuild)  # reuse an existing target\release\streak.exe (e.g. when it is running and locked)
 $ErrorActionPreference = 'Stop'
 $root = Split-Path $PSScriptRoot -Parent
@@ -25,8 +27,9 @@ Remove-Item $lic -Recurse -Force -ErrorAction SilentlyContinue
 New-Item -ItemType Directory $lic | Out-Null
 Copy-Item (Join-Path $root 'third_party\ffmpeg-n8.1-latest-win64-lgpl-shared-8.1\LICENSE.txt') (Join-Path $lic 'FFmpeg-LICENSE.txt')
 Copy-Item (Join-Path $root 'scripts\licenses\GPL-3.0.txt') $lic
+Copy-Item (Join-Path $root 'LICENSE') (Join-Path $lic 'Streak-LICENSE.txt')
 $notice = Join-Path $lic 'THIRD_PARTY_NOTICES.txt'
-$parts = @('Streak third-party notices', '', 'FFmpeg license texts: FFmpeg-LICENSE.txt (LGPLv3) and GPL-3.0.txt, next to this file.', '', (Get-Content (Join-Path $root 'scripts\licenses\ffmpeg-notice.txt') -Raw))
+$parts = @('Streak third-party notices', '', 'Streak itself: GPL-3.0, see Streak-LICENSE.txt. Source code: https://github.com/ytJ0shi/Streak', '', 'FFmpeg license texts: FFmpeg-LICENSE.txt (LGPLv3) and GPL-3.0.txt, next to this file.', '', (Get-Content (Join-Path $root 'scripts\licenses\ffmpeg-notice.txt') -Raw))
 foreach ($m in 'streak', 'streak-ui') {
   $o = Join-Path $lic "about-$m.txt"
   cargo about generate --config scripts\about.toml --manifest-path "crates\$m\Cargo.toml" scripts\about.hbs -o $o
@@ -50,8 +53,11 @@ $nsh = @('!macro STREAK_INSTALL_FILES') + ($files | ForEach-Object { "  File `"$
 $nsh | Set-Content $inst -Encoding ascii
 $env:STREAK_FILES_NSH = $inst
 $cfg = Join-Path $env:TEMP 'streak-bundle.json'
-@{ build = @{ beforeBuildCommand = '' } } | ConvertTo-Json | Set-Content $cfg -Encoding ascii
+$sign = [bool]$env:TAURI_SIGNING_PRIVATE_KEY
+@{ build = @{ beforeBuildCommand = '' }; bundle = @{ createUpdaterArtifacts = $sign } } | ConvertTo-Json | Set-Content $cfg -Encoding ascii
 
+# A .sig left over from an earlier build would not match the new installer.
+Remove-Item (Join-Path $root 'target\release\bundle\nsis\*.sig') -ErrorAction SilentlyContinue
 Push-Location crates\streak-ui
 & (Join-Path $root 'ui\node_modules\.bin\tauri.cmd') build --config $cfg --bundles nsis
 $code = $LASTEXITCODE
@@ -60,3 +66,7 @@ if ($code) { throw 'tauri build failed' }
 
 $out = Get-ChildItem (Join-Path $root 'target\release\bundle\nsis\*-setup.exe') | Sort-Object LastWriteTime | Select-Object -Last 1
 "Installer: $($out.FullName) ($([math]::Round($out.Length/1MB,1)) MB)"
+if ($sign) {
+  if (-not (Test-Path "$($out.FullName).sig")) { throw 'signing key set, but no .sig was produced' }
+  "Signature: $($out.FullName).sig"
+}
