@@ -509,6 +509,7 @@ fn open_encoder(device: &ID3D11Device, c: &EncoderConfig) -> Result<(EncoderCore
             sample_rate: 0,
             channels: 0,
             title: None,
+            layer: None,
         };
         Ok((
             EncoderCore {

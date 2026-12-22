@@ -13,6 +13,8 @@ const info = (name: string): EditorInfo => ({
   name, path: `C:/Clips/${name}`, durationS: D, width: 1280, height: 720, fps: 60, videoCodec: "h264",
   videoUrlPath: "/mock-editor/clip.mp4",
   tracks: TITLES.map((title, index) => ({ index, title, filePath: `/mock-editor/t${Math.max(index, 1)}.wav`, peaks: peaks(index + 1) })),
+  // A name containing "overlay" adds a KeyFraps layer: overlay.mp4 (colour over alpha, starts at 2 s).
+  overlay: name.includes("overlay") ? { filePath: "/mock-editor/overlay.mp4", x: 840, y: 40, w: 400, h: 200, startS: 2 } : null,
   markers: [{ kind: "kill", t: 4 }, { kind: "headshot", t: 9.5 }, { kind: "kill", t: 14 }, { kind: "multikill", t: 21 }, { kind: "death", t: 31 }],
 });
 const LIMIT: Record<string, number> = { discord: 20, discordNitro: 50 };

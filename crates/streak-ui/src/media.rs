@@ -22,12 +22,19 @@ fn open(path: &Path) -> Result<AVFormatContextInput> {
     AVFormatContextInput::open(&c).map_err(|e| anyhow!("open {}: {e}", path.display()))
 }
 
+/// The game track. A KeyFraps layer is a later video stream and must never be picked, which
+/// `find_best_stream` could do.
+fn first_video(ctx: &AVFormatContextInput) -> Result<usize> {
+    ctx.streams()
+        .iter()
+        .position(|s| s.codecpar().codec_type == ffi::AVMEDIA_TYPE_VIDEO)
+        .context("no video stream")
+}
+
 /// Reads container headers only.
 pub fn probe(path: &Path) -> Result<Probe> {
     let ctx = open(path)?;
-    let (idx, _) = ctx
-        .find_best_stream(ffi::AVMEDIA_TYPE_VIDEO)?
-        .context("no video stream")?;
+    let idx = first_video(&ctx)?;
     let s = &ctx.streams()[idx];
     let par = s.codecpar();
     let r = s.avg_frame_rate;
@@ -52,9 +59,9 @@ pub fn probe(path: &Path) -> Result<Probe> {
 /// Decodes the first frame at/after `at_s` (keyframe-granular) and writes a JPEG of width 320.
 pub fn thumbnail(path: &Path, at_s: f64, out: &Path) -> Result<()> {
     let mut ctx = open(path)?;
-    let (idx, dec) = ctx
-        .find_best_stream(ffi::AVMEDIA_TYPE_VIDEO)?
-        .context("no video stream")?;
+    let idx = first_video(&ctx)?;
+    let dec = AVCodec::find_decoder(ctx.streams()[idx].codecpar().codec_id)
+        .context("no video decoder")?;
     let mut dctx = AVCodecContext::new(&dec);
     dctx.apply_codecpar(&ctx.streams()[idx].codecpar())?;
     dctx.open(None)?;

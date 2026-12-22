@@ -26,6 +26,46 @@ pub struct EditorMarker {
     pub t: f64,
 }
 
+/// Overlay placement in pixels of the main video.
+#[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Debug)]
+pub struct Rect {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
+impl Rect {
+    /// Finite and of a plausible size; the values come from a file or the webview.
+    pub fn valid(&self) -> bool {
+        const MAX: f64 = 16_384.0;
+        [self.x, self.y].iter().all(|v| v.abs() <= MAX)
+            && [self.w, self.h].iter().all(|v| (1.0..=MAX).contains(v))
+    }
+}
+
+/// The KeyFraps layer track of a clip (see `docs/keyfraps-layer.md`).
+#[derive(Clone, Copy, Debug)]
+pub struct Layer {
+    pub rect: Rect,
+    /// Stream start in the file's timeline.
+    pub pts_s: f64,
+    /// Start and end relative to the start of the game video.
+    pub start_s: f64,
+    pub end_s: f64,
+}
+
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct EditorOverlay {
+    pub file_path: String,
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+    pub start_s: f64,
+}
+
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct EditorClip {
@@ -39,6 +79,7 @@ pub struct EditorClip {
     pub video_url_path: String,
     pub tracks: Vec<EditorTrack>,
     pub markers: Vec<EditorMarker>,
+    pub overlay: Option<EditorOverlay>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -77,10 +118,103 @@ pub(crate) fn stream_info(path: &Path) -> Result<(usize, String)> {
     Ok((audio, codec))
 }
 
+fn layer_rect(comment: &str) -> Option<Rect> {
+    #[derive(Deserialize)]
+    struct Tag {
+        streak_layer: Body,
+    }
+    #[derive(Deserialize)]
+    struct Body {
+        v: u32,
+        x: f64,
+        y: f64,
+        w: f64,
+        h: f64,
+    }
+    let b = serde_json::from_str::<Tag>(comment).ok()?.streak_layer;
+    let rect = Rect {
+        x: b.x,
+        y: b.y,
+        w: b.w,
+        h: b.h,
+    };
+    (b.v == 1 && rect.valid()).then_some(rect)
+}
+
+/// `Some` if the file has a second video stream and a valid placement tag.
+pub(crate) fn layer_info(path: &Path) -> Result<Option<Layer>> {
+    use rsmpeg::avformat::AVFormatContextInput;
+    use rsmpeg::ffi;
+    let c = std::ffi::CString::new(path.to_string_lossy().as_bytes())?;
+    let ctx = AVFormatContextInput::open(&c)?;
+    let Some(rect) = ctx
+        .metadata()
+        .and_then(|m| {
+            m.get(c"comment", None, 0)
+                // SAFETY: dictionary values are NUL-terminated and live as long as `ctx`.
+                .map(|e| unsafe { std::ffi::CStr::from_ptr(e.value) }.to_owned())
+        })
+        .and_then(|v| layer_rect(&v.to_string_lossy()))
+    else {
+        return Ok(None);
+    };
+    let secs = |ts: i64, tb: ffi::AVRational| {
+        if ts == ffi::AV_NOPTS_VALUE {
+            0.0
+        } else {
+            ts as f64 * f64::from(tb.num) / f64::from(tb.den.max(1))
+        }
+    };
+    let mut video = ctx
+        .streams()
+        .iter()
+        .filter(|s| s.codecpar().codec_type == ffi::AVMEDIA_TYPE_VIDEO);
+    let (Some(main), Some(layer)) = (video.next(), video.next()) else {
+        return Ok(None);
+    };
+    let pts_s = secs(layer.start_time, layer.time_base);
+    let start_s = pts_s - secs(main.start_time, main.time_base);
+    Ok(Some(Layer {
+        rect,
+        pts_s,
+        start_s,
+        end_s: start_s + secs(layer.duration, layer.time_base),
+    }))
+}
+
+/// Video-only copy of the layer for the preview, rebased to 0.
+fn remux_layer(clip: &Path, out: &Path, layer: &Layer) -> Result<()> {
+    if out.exists() {
+        return Ok(());
+    }
+    let tmp = out.with_extension("partial.mp4");
+    let o = ff::command()
+        .args(["-v", "error", "-itsoffset", &format!("{:.6}", -layer.pts_s)])
+        .args(["-protocol_whitelist", "file", "-f", "mov", "-i"])
+        .arg(clip)
+        .args(["-map", "0:v:1", "-c", "copy", "-movflags", "+faststart"])
+        .arg(&tmp)
+        .output()
+        .context("spawn ffmpeg")?;
+    if !o.status.success() {
+        bail!("remux layer: {}", String::from_utf8_lossy(&o.stderr));
+    }
+    std::fs::rename(&tmp, out)?;
+    Ok(())
+}
+
 /// Decodes one track to 8 kHz mono f32 and reduces it to `BUCKETS` abs-peak values.
 fn compute_peaks(file: &Path) -> Result<Vec<f32>> {
     let mut child = ff::command()
-        .args(["-v", "error", "-protocol_whitelist", "file", "-f", "mov", "-i"])
+        .args([
+            "-v",
+            "error",
+            "-protocol_whitelist",
+            "file",
+            "-f",
+            "mov",
+            "-i",
+        ])
         .arg(file)
         .args(["-ac", "1", "-ar", "8000", "-f", "f32le", "pipe:1"])
         .stdout(Stdio::piped())
@@ -114,8 +248,16 @@ fn build_cache(clip: &Path, dir: &Path, n_audio: usize) -> Result<Vec<Vec<f32>>>
     let _ = std::fs::remove_dir_all(dir);
     std::fs::create_dir_all(dir)?;
     let mut cmd = ff::command();
-    cmd.args(["-v", "error", "-protocol_whitelist", "file", "-f", "mov", "-i"])
-        .arg(clip);
+    cmd.args([
+        "-v",
+        "error",
+        "-protocol_whitelist",
+        "file",
+        "-f",
+        "mov",
+        "-i",
+    ])
+    .arg(clip);
     for i in 0..n_audio {
         cmd.args(["-map", &format!("0:a:{i}"), "-c", "copy", "-vn"])
             .arg(dir.join(format!("track-{i}.m4a")));
@@ -179,6 +321,22 @@ pub fn open_clip(clips: &Path, name: &str) -> Result<EditorClip> {
             peaks,
         })
         .collect();
+    // A stale cache was wiped by `build_cache`; caches from before the layer only lack this file.
+    let overlay = layer_info(&clip)?.and_then(|layer| {
+        let file = dir.join("overlay.mp4");
+        if let Err(e) = remux_layer(&clip, &file, &layer) {
+            tracing::warn!("{name}: {e:#}");
+            return None;
+        }
+        Some(EditorOverlay {
+            file_path: file.to_string_lossy().into_owned(),
+            x: layer.rect.x,
+            y: layer.rect.y,
+            w: layer.rect.w,
+            h: layer.rect.h,
+            start_s: layer.start_s,
+        })
+    });
     Ok(EditorClip {
         name: name.into(),
         path: clip.to_string_lossy().into_owned(),
@@ -190,6 +348,7 @@ pub fn open_clip(clips: &Path, name: &str) -> Result<EditorClip> {
         video_url_path: clip.to_string_lossy().into_owned(),
         tracks,
         markers: library::sidecar_markers(&clip),
+        overlay,
     })
 }
 
@@ -266,5 +425,37 @@ pub fn copy_file_to_clipboard(path: String) -> Result<(), String> {
         let r = SetClipboardData(15, Some(HANDLE(h.0)));
         let _ = CloseClipboard();
         r.map(|_| ()).map_err(|e| e.to_string())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn layer_tag_is_validated() {
+        let tag = |v: u32, x: &str, w: &str| {
+            format!(r#"{{"streak_layer":{{"v":{v},"x":{x},"y":2,"w":{w},"h":4}}}}"#)
+        };
+        assert_eq!(
+            layer_rect(&tag(1, "-5", "3")),
+            Some(Rect {
+                x: -5.0,
+                y: 2.0,
+                w: 3.0,
+                h: 4.0
+            })
+        );
+        for bad in [
+            tag(2, "0", "3"),
+            tag(1, "1e999", "3"),
+            tag(1, "1e9", "3"),
+            tag(1, "0", "0"),
+            tag(1, "0", "-3"),
+            tag(1, "null", "3"),
+            "hello".into(),
+        ] {
+            assert_eq!(layer_rect(&bad), None, "{bad}");
+        }
     }
 }

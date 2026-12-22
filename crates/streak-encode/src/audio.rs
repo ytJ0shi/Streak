@@ -95,6 +95,7 @@ impl TrackEnc {
             sample_rate: SAMPLE_RATE,
             channels: CHANNELS,
             title: Some(track.title().to_string()),
+            layer: None,
         };
         Ok(Self {
             track,

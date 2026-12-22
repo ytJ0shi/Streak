@@ -5,6 +5,9 @@
 //! retained history always starts at a video keyframe. Audio packets older than the first
 //! retained keyframe are dropped with it.
 //!
+//! Overlay layer streams ([`StreamInfo::layer`]) are not video for any of this. Only the layer
+//! GOP that is running at a cut is retained and included, so the overlay exists from the start.
+//!
 //! # Storage switching
 //! Create with [`ReplayBuffer::with_storage`] and call [`ReplayBuffer::maintain`] every ~2 s
 //! (any thread). It evaluates the [`StoragePolicy`] and migrates live: new packets go to
@@ -76,6 +79,17 @@ struct Entry {
 /// Upper bound on buffered bytes while spilling to disk (safety net only).
 const DISK_MAX_BYTES: usize = 16 << 30;
 
+/// A layer keyframe older than this before a cut does not belong to the GOP running at the cut
+/// (layer GOPs are about 0.5 s).
+const LAYER_GOP_MAX_US: i64 = 2_000_000;
+
+#[derive(Debug, Clone, Copy)]
+struct LayerKey {
+    stream: u32,
+    seq: u64,
+    ts_us: i64,
+}
+
 #[derive(Debug)]
 struct Inner {
     max_duration_us: i64,
@@ -83,6 +97,10 @@ struct Inner {
     streams: Vec<StreamInfo>,
     /// Stream indices carrying video.
     video_streams: Vec<u32>,
+    /// Stream indices of overlay layers.
+    layer_streams: Vec<u32>,
+    /// Keyframes of the layer streams, in push order.
+    layer_keys: VecDeque<LayerKey>,
     entries: VecDeque<Entry>,
     /// Sequence number of `entries[0]`. Never reset, so sequence numbers are unique.
     base_seq: u64,
@@ -107,6 +125,19 @@ impl Inner {
 
     fn is_video(&self, stream: u32) -> bool {
         self.video_streams.contains(&stream)
+    }
+
+    /// Sequence number up to which packets may be dropped when `kf` is the first retained
+    /// keyframe: stops early to keep the layer GOP running at `kf`.
+    fn evict_end(&self, kf: KeyEntry) -> u64 {
+        let mut latest: Vec<(u32, u64)> = Vec::new();
+        for k in self.layer_keys.iter().take_while(|k| k.ts_us <= kf.ts_us) {
+            latest.retain(|(s, _)| *s != k.stream);
+            if kf.ts_us - k.ts_us <= LAYER_GOP_MAX_US {
+                latest.push((k.stream, k.seq));
+            }
+        }
+        latest.iter().fold(kf.seq, |end, (_, seq)| end.min(*seq))
     }
 
     fn pop_front(&mut self) {
@@ -139,7 +170,8 @@ impl Inner {
         let Some(kf) = self.keyframes.front().copied() else {
             return;
         };
-        while self.base_seq < kf.seq {
+        let end = self.evict_end(kf);
+        while self.base_seq < end {
             self.pop_front();
         }
     }
@@ -149,7 +181,8 @@ impl Inner {
         let Some(kf) = self.keyframes.front().copied() else {
             return;
         };
-        while self.base_seq < kf.seq && self.entries.front().is_some_and(|p| p.ts_us < kf.ts_us) {
+        let end = self.evict_end(kf);
+        while self.base_seq < end && self.entries.front().is_some_and(|p| p.ts_us < kf.ts_us) {
             self.pop_front();
         }
     }
@@ -157,13 +190,7 @@ impl Inner {
     fn evict(&mut self) {
         if self.has_video() {
             // Drop packets that were pushed before the first keyframe ever arrived.
-            if let Some(kf) = self.keyframes.front().copied() {
-                while self.base_seq < kf.seq
-                    && self.entries.front().is_some_and(|p| p.ts_us < kf.ts_us)
-                {
-                    self.pop_front();
-                }
-            }
+            self.trim_before_first_keyframe();
             while self.keyframes.len() >= 2 {
                 let second = self.keyframes[1];
                 let over_time = self.newest_ts_us - second.ts_us >= self.max_duration_us;
@@ -174,6 +201,18 @@ impl Inner {
                 }
             }
             self.trim_before_first_keyframe();
+            // Layer keyframes that can no longer be part of any cut.
+            let oldest = self
+                .keyframes
+                .front()
+                .map_or(i64::MIN, |k| k.ts_us - LAYER_GOP_MAX_US);
+            while self
+                .layer_keys
+                .front()
+                .is_some_and(|k| k.seq < self.base_seq || k.ts_us < oldest)
+            {
+                self.layer_keys.pop_front();
+            }
         } else {
             let cutoff = self.newest_ts_us - self.max_duration_us;
             while self.entries.front().is_some_and(|p| p.ts_us < cutoff) {
@@ -445,6 +484,8 @@ impl ReplayBuffer {
                     max_bytes,
                     streams: Vec::new(),
                     video_streams: Vec::new(),
+                    layer_streams: Vec::new(),
+                    layer_keys: VecDeque::new(),
                     entries: VecDeque::new(),
                     base_seq: 0,
                     keyframes: VecDeque::new(),
@@ -474,7 +515,12 @@ impl ReplayBuffer {
         let mut g = self.lock();
         g.video_streams = streams
             .iter()
-            .filter(|s| s.kind == MediaKind::Video)
+            .filter(|s| s.kind == MediaKind::Video && s.layer.is_none())
+            .map(|s| s.index)
+            .collect();
+        g.layer_streams = streams
+            .iter()
+            .filter(|s| s.layer.is_some())
             .map(|s| s.index)
             .collect();
         g.streams = streams;
@@ -497,6 +543,14 @@ impl ReplayBuffer {
         if g.is_video(packet.stream) && packet.keyframe {
             let seq = g.base_seq + g.entries.len() as u64;
             g.keyframes.push_back(KeyEntry {
+                seq,
+                ts_us: packet.ts_us,
+            });
+        }
+        if packet.keyframe && g.layer_streams.contains(&packet.stream) {
+            let seq = g.base_seq + g.entries.len() as u64;
+            g.layer_keys.push_back(LayerKey {
+                stream: packet.stream,
                 seq,
                 ts_us: packet.ts_us,
             });
@@ -535,6 +589,7 @@ impl ReplayBuffer {
             g.pop_front();
         }
         g.keyframes.clear();
+        g.layer_keys.clear();
         g.newest_ts_us = i64::MIN;
         g.drain_ring();
     }
@@ -571,13 +626,31 @@ impl ReplayBuffer {
         };
         let mut packets: Vec<Packet> = Vec::new();
         let mut reads: Vec<(usize, u64, usize)> = Vec::new();
-        // Not skipped by sequence number: audio of the keyframe's instant is usually pushed before the
-        // video keyframe itself (encoder latency), so select purely by timestamp.
-        for e in g
+        let in_range = |e: &Entry| end_us.is_none_or(|end| e.ts_us <= end);
+        // A clip carries only the newest layer that has packets in it.
+        let layer = g
             .entries
             .iter()
-            .filter(|p| p.ts_us >= kf.ts_us && end_us.is_none_or(|end| p.ts_us <= end))
-        {
+            .filter(|e| e.ts_us >= kf.ts_us && in_range(e) && g.layer_streams.contains(&e.stream))
+            .map(|e| e.stream)
+            .max();
+        // Where that layer starts: the keyframe of the GOP running at the cut, if there is one.
+        let layer_start = g
+            .layer_keys
+            .iter()
+            .rev()
+            .find(|k| Some(k.stream) == layer && k.ts_us <= kf.ts_us)
+            .filter(|k| kf.ts_us - k.ts_us <= LAYER_GOP_MAX_US)
+            .map_or(kf.ts_us, |k| k.ts_us);
+        // Not skipped by sequence number: audio of the keyframe's instant is usually pushed before the
+        // video keyframe itself (encoder latency), so select purely by timestamp.
+        for e in g.entries.iter().filter(|p| {
+            if g.layer_streams.contains(&p.stream) {
+                Some(p.stream) == layer && p.ts_us >= layer_start && in_range(p)
+            } else {
+                p.ts_us >= kf.ts_us && in_range(p)
+            }
+        }) {
             let data = match &e.payload {
                 Payload::Ram(b) | Payload::Queued(b) => b.clone(),
                 Payload::Disk(off) => {
@@ -595,7 +668,8 @@ impl ReplayBuffer {
                 data,
             });
         }
-        let streams = g.streams.clone();
+        let mut streams = g.streams.clone();
+        streams.retain(|s| s.layer.is_none() || Some(s.index) == layer);
         if reads.is_empty() {
             return Some(ClipData { streams, packets });
         }
@@ -613,6 +687,11 @@ impl ReplayBuffer {
             return None;
         }
         Some(ClipData { streams, packets })
+    }
+
+    /// True while any packet of `stream` is still buffered.
+    pub fn has_packets(&self, stream: u32) -> bool {
+        self.lock().entries.iter().any(|e| e.stream == stream)
     }
 
     pub fn stats(&self) -> BufferStats {
@@ -757,6 +836,7 @@ mod tests {
             sample_rate: 0,
             channels: 0,
             title: None,
+            layer: None,
         }
     }
 
@@ -946,6 +1026,116 @@ mod tests {
         }
         assert!(b.stats().bytes <= (1 << 20) + 30 * 200);
     }
+    // ---- overlay layer tests ----
+
+    fn layer_info(index: u32) -> StreamInfo {
+        StreamInfo {
+            layer: Some(crate::packet::LayerPlacement {
+                x: 0.0,
+                y: 0.0,
+                w: 16.0,
+                h: 16.0,
+            }),
+            ..info(index, MediaKind::Video)
+        }
+    }
+
+    fn layer_buf(dur_s: u64) -> ReplayBuffer {
+        let b = ReplayBuffer::new(Duration::from_secs(dur_s), usize::MAX);
+        b.set_streams(vec![
+            info(0, MediaKind::Video),
+            layer_info(100),
+            layer_info(101),
+        ]);
+        b
+    }
+
+    /// Main video (2 s GOP) plus layer `stream` (500 ms GOP, 50 ms offset) for `frames` x 100 ms.
+    fn fill_with_layer(b: &ReplayBuffer, frames: std::ops::Range<i64>, stream: u32) {
+        for i in frames {
+            b.push(pkt(0, i * 100, i % 20 == 0, 10));
+            b.push(pkt(stream, i * 100 + 50, i % 5 == 0, 10));
+        }
+    }
+
+    fn layer_ts(s: &ClipData, stream: u32) -> Vec<i64> {
+        s.packets
+            .iter()
+            .filter(|p| p.stream == stream)
+            .map(|p| p.ts_us / 1000)
+            .collect()
+    }
+
+    #[test]
+    fn layer_keyframes_do_not_cut_or_evict() {
+        let b = layer_buf(10);
+        fill_with_layer(&b, 0..600, 100);
+        let s = b.snapshot(Duration::from_secs(5)).unwrap();
+        let first_main = s.packets.iter().find(|p| p.stream == 0).unwrap();
+        // newest = 59.95 s -> main keyframe at 54 s, not a layer keyframe
+        assert_eq!(first_main.ts_us, 54_000_000);
+        let st = b.stats();
+        assert!(st.duration >= Duration::from_secs(10), "{:?}", st.duration);
+        assert!(st.duration < Duration::from_secs(13), "{:?}", st.duration);
+    }
+
+    #[test]
+    fn layer_gop_running_at_the_cut_is_included() {
+        let b = layer_buf(600);
+        fill_with_layer(&b, 0..100, 100);
+        let s = b.snapshot(Duration::from_secs(3)).unwrap();
+        // cut at 6 s -> layer keyframe at 5.55 s
+        let ts = layer_ts(&s, 100);
+        assert_eq!(ts[0], 5550);
+        assert!(
+            s.packets
+                .iter()
+                .find(|p| p.stream == 100)
+                .unwrap()
+                .keyframe
+        );
+        assert_eq!(*ts.last().unwrap(), 9950);
+        assert!(s.packets.iter().all(|p| p.stream != 0 || p.ts_us >= 6_000_000));
+    }
+
+    #[test]
+    fn layer_gop_survives_eviction_at_the_oldest_keyframe() {
+        let b = layer_buf(10);
+        fill_with_layer(&b, 0..600, 100);
+        // Whole buffer: the oldest keyframe is the cut, its layer GOP must still be there.
+        let s = b.snapshot(Duration::from_secs(1000)).unwrap();
+        let cut = s.packets.iter().find(|p| p.stream == 0).unwrap().ts_us / 1000;
+        assert_eq!(layer_ts(&s, 100)[0], cut - 450);
+    }
+
+    #[test]
+    fn only_the_newest_layer_is_in_a_clip() {
+        let b = layer_buf(600);
+        fill_with_layer(&b, 0..50, 100);
+        fill_with_layer(&b, 50..100, 101);
+        let s = b.snapshot(Duration::from_secs(1000)).unwrap();
+        assert!(layer_ts(&s, 100).is_empty());
+        assert_eq!(layer_ts(&s, 101)[0], 5050);
+        assert_eq!(
+            s.streams.iter().map(|s| s.index).collect::<Vec<_>>(),
+            vec![0, 101]
+        );
+        // A range that ends before the new layer keeps the old one.
+        let s = b.snapshot_range(0, 3_000_000).unwrap();
+        assert!(!layer_ts(&s, 100).is_empty());
+    }
+
+    #[test]
+    fn stale_layer_ages_out() {
+        let b = layer_buf(10);
+        fill_with_layer(&b, 0..100, 100);
+        fill_video(&b, 600, 20, 10);
+        assert!(!b.has_packets(100));
+        let s = b.snapshot(Duration::from_secs(5)).unwrap();
+        assert!(s.packets.iter().all(|p| p.stream == 0));
+        assert_eq!(s.streams.len(), 1);
+    }
+
     // ---- storage backend tests ----
 
     use crate::storage::{Backend, StoragePolicy, StorageSetup};

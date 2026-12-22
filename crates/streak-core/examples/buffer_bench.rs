@@ -69,6 +69,7 @@ fn main() {
             sample_rate: 0,
             channels: 0,
             title: None,
+            layer: None,
         }]);
         b.force_backend(backend);
         let secs = 180; // of media time, pushed as fast as possible
