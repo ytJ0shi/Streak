@@ -12,7 +12,15 @@
 <p align="center">
   <img alt="Platform: Windows 11" src="https://img.shields.io/badge/platform-Windows%2011%20x64-0078d4">
   <img alt="Written in Rust" src="https://img.shields.io/badge/built%20with-Rust-dea584">
-  <img alt="Version 1.3.1" src="https://img.shields.io/badge/version-1.3.1-6f5cff">
+  <a href="https://github.com/ytJ0shi/Streak/releases/latest"><img alt="Latest release" src="https://img.shields.io/github/v/release/ytJ0shi/Streak?label=latest&color=6f5cff"></a>
+  <a href="LICENSE"><img alt="License: GPL-3.0" src="https://img.shields.io/badge/license-GPL--3.0-blue"></a>
+</p>
+
+<p align="center">
+  <a href="https://github.com/ytJ0shi/Streak/releases/latest"><b>Download</b></a> ·
+  <a href="#usage">Usage</a> ·
+  <a href="#supported-games">Supported games</a> ·
+  <a href="#feedback">Feedback</a>
 </p>
 
 <p align="center">
@@ -33,6 +41,8 @@ The recorder (`streak.exe`) lives in the tray and does only capture, audio and b
 - **Automatic clips from game events** (kill, headshot, multikill, ace, death, Victory Royale) with markers stored as MP4 chapters. CS2 uses Valve's official Game State Integration; Fortnite uses its own match log plus a tiny read of the on-screen elimination counter (only while you're alive in a match).
 - **Library**: thumbnails, hover preview, badges, favourites, live updates, recycle-bin cleanup that keeps favourites.
 - **Editor**: trim, per-track volume, export presets (Discord up to 20 MB, Nitro Basic up to 50 MB, YouTube, Original stream-copy).
+- **KeyFraps overlay layer**: with [KeyFraps](https://github.com/ytJ0shi/KeyFraps-releases) in Streak mode, the key overlay is recorded as its own layer, so you can show, hide, move or resize it after the clip was made.
+- **In-app updates**: Streak tells you when a new version is out; one click installs it.
 - **Tray, save sound and toast.** The toast is its own window excluded from capture (`WDA_EXCLUDEFROMCAPTURE`), so it never shows up in your clips.
 - **GPU encoders**: AMD AMF (default on AMD), NVIDIA NVENC, Media Foundation as fallback. HEVC, H.264 and AV1 (where supported).
 - 30/60/120/144 fps, themes (Frost default, Photon, Ember), autostart, single instance.
@@ -86,9 +96,14 @@ Reproduce on your machine: run `streak.exe` with your settings and read CPU/RAM 
 
 ## Install
 
-Download the installer `Streak_<version>_x64-setup.exe` (per-user NSIS, you choose the drive; includes FFmpeg DLLs). Uninstall is clean.
+1. Download `Streak_<version>_x64-setup.exe` from the [latest release](https://github.com/ytJ0shi/Streak/releases/latest) and run it. No admin rights needed; you choose the folder.
+2. The installer has no paid code-signing certificate, so Windows SmartScreen may warn about an unknown publisher. Choose **More info**, then **Run anyway**.
 
-> Public Releases and in-app updates via GitHub are planned once the repository is public. Until then, build the installer yourself (see below).
+**Requirements:** Windows 11 x64 and a GPU with a hardware video encoder. AMD is tested, NVIDIA is less tested, Intel Quick Sync has no dedicated support yet.
+
+**Updates:** Streak checks for a new version when you open its window (can be turned off in Settings, General). Nothing is installed until you click. Every update is signed, and Streak refuses files whose signature doesn't match. Installing restarts Streak, which clears the replay buffer.
+
+Uninstalling keeps your clips and settings.
 
 ## Usage
 
@@ -148,8 +163,21 @@ Cargo workspace: `streak-core` (config, buffer, IPC), `streak-capture`, `streak-
 
 ## Privacy
 
-No telemetry, no accounts, no update pings. The only network socket in the code is the CS2 GSI listener bound to `127.0.0.1` (default port 38475); the UI's content security policy allows only local/IPC connections. Clips and logs stay on your disk.
+No telemetry, no accounts, and your clips and logs stay on your disk. Streak uses the network for two things only:
+
+- **Update check**: the Streak window asks GitHub for the latest version. GitHub sees your IP address, as with any download. You can turn the automatic check off.
+- **CS2 events**: a listener that only this PC can reach (`127.0.0.1`, default port 38475).
+
+## Feedback
+
+Found a bug or have a wish? Fill in the [feedback form](https://forms.gle/7MhNZbYrzYPLuUXE8) (no account needed) or [open an issue](https://github.com/ytJ0shi/Streak/issues). For bugs, please add your Streak version, GPU and game. Logs are in `%LOCALAPPDATA%\Streak\logs`; read through them before you share them.
+
+## Check out KeyFraps
+
+[**KeyFraps**](https://github.com/ytJ0shi/KeyFraps-releases) shows your key presses, CPS and mouse movement as an overlay for your clips. It works on its own and pairs with Streak: turn on Streak mode in KeyFraps, and you can decide in Streak's editor whether the overlay is in the clip.
 
 ## License
 
-**TODO (owner):** no license file exists yet; choose one before making the repository public. FFmpeg is used under the LGPL as shared DLLs (`third_party/`, shipped next to the executables in the installer); its license text and source offer must accompany distributed builds.
+Streak is free software under the [GNU General Public License v3.0](LICENSE). Copyright (C) 2026 ytJ0shi.
+
+FFmpeg is included as separate, replaceable DLLs under the LGPL v3. The licenses of all bundled components are installed with Streak (Settings, General, Licenses). Streak is not affiliated with Valve, Epic Games, Riot Games, Ubisoft or any anti-cheat vendor.
