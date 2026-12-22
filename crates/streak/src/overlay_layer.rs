@@ -835,6 +835,6 @@ mod tests {
         assert_eq!(out[8..12], [0, 0, 0, 255]);
         assert_eq!(out[32..40], [40, 40, 40, 255, 80, 80, 80, 255]);
         compose(&mut out, None, (2, 1), (4, 2));
-        assert!(out.as_chunks::<4>().0.iter().all(|p| p == [0, 0, 0, 255]));
+        assert!(out.as_chunks::<4>().0.iter().all(|p| *p == [0, 0, 0, 255]));
     }
 }
