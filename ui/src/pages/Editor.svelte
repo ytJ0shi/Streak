@@ -397,6 +397,9 @@
         {#if info.overlay}
           <div class="ovl">
             <div class="row" style="gap:8px"><span style="flex:1">KeyFraps overlay</span><Toggle bind:checked={overlayOn} label="KeyFraps overlay" disabled={phase === "running"} /></div>
+            {#if info.overlay.startS > 0.5}
+              <div class="note"><Icon n="info" size={14} /><span>Overlay can only be switched from {fmt(info.overlay.startS)}. Streak mode was not recording it before that.</span></div>
+            {/if}
             {#if overlayOn}
               <div class="row" style="gap:8px">
                 <span class="sub">Size</span>
