@@ -476,4 +476,33 @@ mod tests {
         fake.stop.store(true, Ordering::Relaxed);
         assert_eq!(thread.join().unwrap(), 0, "heartbeat withdrawn on stop");
     }
+
+    /// Records the running KeyFraps (Streak mode on) on the primary monitor for a few seconds:
+    /// `STREAK_LAYER_TEST_DIR=<dir> cargo test --release -p streak layer_from_keyfraps -- --ignored --nocapture`
+    #[test]
+    #[ignore = "uses the GPU, records the primary monitor and needs KeyFraps in Streak mode"]
+    fn layer_from_keyfraps() {
+        let dir = std::path::PathBuf::from(
+            std::env::var_os("STREAK_LAYER_TEST_DIR").unwrap_or_else(|| "out".into()),
+        );
+        std::fs::create_dir_all(&dir).unwrap();
+        let monitor = enumerate_monitors()
+            .unwrap()
+            .into_iter()
+            .find(|m| m.primary)
+            .unwrap();
+        let cfg = Config {
+            monitor: monitor.index as u32,
+            ..Config::default()
+        };
+        let buffer = Arc::new(ReplayBuffer::new(Duration::from_secs(20), 1 << 30));
+        let streams = SharedStreams::default();
+        let pipe =
+            Pipeline::start(&cfg, &buffer, &SharedContinuity::default(), &streams, None).unwrap();
+        std::thread::sleep(Duration::from_secs(14));
+        save(&buffer, &dir.join("layer-keyfraps.mp4"));
+        assert_eq!(pipe.failure(), None);
+        pipe.shutdown().unwrap();
+        assert!(buffer.streams().iter().any(|s| s.layer.is_some()));
+    }
 }
