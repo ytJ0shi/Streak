@@ -13,10 +13,13 @@ $sep = [char]0x1f
 $remap = @("--remap-path-prefix=$root=.", "--remap-path-prefix=$env:USERPROFILE\.cargo=.cargo", "--remap-path-prefix=$env:USERPROFILE\.rustup=.rustup", "--remap-path-prefix=$env:USERPROFILE=~", '-Clink-arg=/PDBALTPATH:%_PDB%')
 $env:CARGO_ENCODED_RUSTFLAGS = $remap -join $sep
 
-npm --prefix ui install --no-audit --no-fund
+# Run inside ui/ via npm.cmd: "npm --prefix ui install" ignores the prefix on the GitHub runner.
+Push-Location ui
+npm.cmd install --no-audit --no-fund
 if ($LASTEXITCODE) { throw 'npm install failed' }
-npm --prefix ui run build
+npm.cmd run build
 if ($LASTEXITCODE) { throw 'ui build failed' }
+Pop-Location
 if (-not $SkipRecorderBuild) { cargo build --release -p streak }
 if ($LASTEXITCODE) { throw 'cargo build streak failed' }
 
