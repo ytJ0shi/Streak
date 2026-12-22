@@ -286,12 +286,7 @@ impl Inner {
     }
 
     fn finish_job(&mut self, job: &Job, ok: bool) {
-        if let Some(r) = &mut self.ring {
-            r.mark_written(job.seq);
-            if !ok {
-                r.mark_evicted(job.seq);
-            }
-        }
+        let mut on_disk = false;
         if job.seq >= self.base_seq {
             let idx = (job.seq - self.base_seq) as usize;
             if let Some(e) = self.entries.get_mut(idx)
@@ -301,9 +296,18 @@ impl Inner {
                     self.ram_bytes -= e.len;
                     self.disk_bytes += e.len;
                     e.payload = Payload::Disk(job.off);
+                    on_disk = true;
                 } else {
                     e.payload = Payload::Ram(std::mem::take(b));
                 }
+            }
+        }
+        if let Some(r) = &mut self.ring {
+            r.mark_written(job.seq);
+            // Nothing refers to the slot if the write failed, the packet was evicted meanwhile or
+            // the buffer switched to RAM. Keeping it would block the ring for good.
+            if !on_disk {
+                r.mark_evicted(job.seq);
             }
         }
         self.drain_ring();
@@ -1281,6 +1285,36 @@ mod tests {
             .packets
             .iter()
             .for_each(check);
+    }
+
+    /// Switching to RAM while a packet is being written must release its ring slot: a leaked slot
+    /// blocks the ring for good once it is the oldest one.
+    #[test]
+    fn switch_to_ram_during_write_frees_the_slot() {
+        let dir = tempfile::tempdir().unwrap();
+        // No storage setup, so no writer thread: the test plays its part.
+        let b = ReplayBuffer::new(Duration::from_secs(600), 1 << 30);
+        b.set_streams(vec![info(0, MediaKind::Video), info(1, MediaKind::Audio)]);
+        push_range(&b, 0, 5);
+        {
+            let mut g = b.lock();
+            g.ring = Some(crate::storage::Ring::create(dir.path(), 32 * 1024).unwrap());
+            g.switch_to_disk();
+            // An older packet on disk keeps the abandoned slot from being reclaimed right away, so
+            // the same packet gets a second slot below.
+            let job = g.next_job().unwrap();
+            g.finish_job(&job, true);
+            let job = g.next_job().unwrap();
+            g.switch_to_ram(1 << 30);
+            g.finish_job(&job, true);
+            g.switch_to_disk();
+            while let Some(job) = g.next_job() {
+                g.finish_job(&job, true);
+            }
+            assert_eq!(g.ram_bytes, 0);
+        }
+        b.clear();
+        assert_eq!(b.lock().ring.as_ref().unwrap().live_bytes(), 0);
     }
 
     #[test]
