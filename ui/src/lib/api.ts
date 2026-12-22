@@ -63,9 +63,13 @@ export type EditorTrack = { index: number; title: string; filePath: string; peak
 export type EditorInfo = {
   name: string; path: string; durationS: number; width: number; height: number; fps: number; videoCodec: string;
   videoUrlPath: string; tracks: EditorTrack[]; markers: { kind: string; t: number }[];
+  overlay?: (Rect & { filePath: string; startS: number }) | null;
 };
+export type Rect = { x: number; y: number; w: number; h: number };
 export type Preset = "discord" | "discordNitro" | "youtube" | "original";
-export type ExportReq = { name: string; inS: number; outS: number; preset: Preset; tracks: { index: number; gain: number; muted: boolean }[] };
+export type ExportReq = { name: string; inS: number; outS: number; preset: Preset; tracks: { index: number; gain: number; muted: boolean }[];
+  overlay: boolean; overlayRect?: Rect;
+};
 export type ExportEstimate = { sizeBytes: number; width: number; height: number; fps: number; videoKbps: number; codec: string };
 export type ExportEvent =
   | { type: "progress"; jobId: string; progress: number; etaS: number }

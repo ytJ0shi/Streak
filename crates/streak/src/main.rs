@@ -7,6 +7,7 @@ mod game;
 mod games_rt;
 mod hotkey;
 mod ipc_server;
+mod overlay_layer;
 mod pipeline;
 mod sound;
 mod sys;
@@ -62,9 +63,15 @@ fn load_config() -> Result<Config> {
 
 /// Audio reaches the buffer ~100 ms after video (capture and encoder latency). Cut every stream at the
 /// earliest "newest packet" so all tracks end together instead of video trailing the audio.
+/// Overlay layers have no say: a stale or lagging layer must not shorten the clip.
 fn trim_to_common_end(clip: &mut ClipData) {
     let mut newest: Vec<(u32, i64)> = Vec::new();
-    for p in &clip.packets {
+    let is_layer = |stream: u32| {
+        clip.streams
+            .iter()
+            .any(|s| s.index == stream && s.layer.is_some())
+    };
+    for p in clip.packets.iter().filter(|p| !is_layer(p.stream)) {
         match newest.iter_mut().find(|(s, _)| *s == p.stream) {
             Some((_, t)) => *t = (*t).max(p.ts_us),
             None => newest.push((p.stream, p.ts_us)),
@@ -171,7 +178,10 @@ impl SaveWorker {
 
 /// Start (first video keyframe) of a clip on the shared timeline; this is time zero of the written file.
 fn clip_start_us(clip: &ClipData) -> Option<i64> {
-    let v = clip.streams.iter().find(|s| s.kind == MediaKind::Video)?;
+    let v = clip
+        .streams
+        .iter()
+        .find(|s| s.kind == MediaKind::Video && s.layer.is_none())?;
     clip.packets
         .iter()
         .find(|p| p.stream == v.index && p.keyframe)
@@ -1526,6 +1536,52 @@ fn main() -> Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use streak_core::packet::{LayerPlacement, Packet, Rational, StreamInfo};
+
+    #[test]
+    fn stale_layer_does_not_shorten_the_clip() {
+        let info = |index, layer: bool| StreamInfo {
+            index,
+            kind: MediaKind::Video,
+            codec_name: "hevc".into(),
+            time_base: Rational { num: 1, den: 60 },
+            extradata: Default::default(),
+            bit_rate: 0,
+            width: 16,
+            height: 16,
+            frame_rate: Rational { num: 60, den: 1 },
+            sample_rate: 0,
+            channels: 0,
+            title: None,
+            layer: layer.then_some(LayerPlacement {
+                x: 0.0,
+                y: 0.0,
+                w: 16.0,
+                h: 16.0,
+            }),
+        };
+        let pkt = |stream, ts_us: i64| Packet {
+            stream,
+            pts: ts_us,
+            dts: ts_us,
+            duration: 1,
+            ts_us,
+            keyframe: true,
+            data: Default::default(),
+        };
+        let mut clip = ClipData {
+            streams: vec![info(100, true), info(0, false)],
+            packets: vec![pkt(100, 5), pkt(0, 10), pkt(100, 20), pkt(0, 30)],
+        };
+        assert_eq!(clip_start_us(&clip), Some(10));
+        trim_to_common_end(&mut clip);
+        assert_eq!(clip.packets.len(), 4);
+        clip.packets.truncate(2);
+        clip.packets.push(pkt(100, 40));
+        trim_to_common_end(&mut clip);
+        // Layer packets past the end of the video are still cut off.
+        assert_eq!(clip.packets.len(), 2);
+    }
 
     #[test]
     fn diff_config_detects_what_changed() {

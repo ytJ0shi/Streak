@@ -1,9 +1,11 @@
 <script lang="ts">
   import { onMount, onDestroy } from "svelte";
   import Icon from "../lib/Icon.svelte";
+  import Toggle from "../lib/Toggle.svelte";
+  import OverlayLayer from "../lib/OverlayLayer.svelte";
   import {
     editorOpen, exportEstimate, exportStart, exportCancel, copyFileToClipboard, revealPath, onExportEvent, fileUrl,
-    type EditorInfo, type ExportEstimate, type ExportReq, type Preset,
+    type EditorInfo, type ExportEstimate, type ExportReq, type Preset, type Rect,
   } from "../lib/api";
 
   let { name, onback }: { name: string; onback: () => void } = $props();
@@ -34,6 +36,18 @@
   let video = $state<HTMLVideoElement | null>(null);
   let tlW = $state(0);
   let loaded = $state(false);
+
+  // ---- KeyFraps overlay ----
+  let overlayOn = $state(true);
+  let overlaySize = $state(100);
+  // Scales around the corner or edge the overlay sits at, so that its margin stays.
+  let overlayRect = $derived.by((): Rect | null => {
+    const o = info?.overlay;
+    if (!info || !o) return null;
+    const s = overlaySize / 100, w = o.w * s, h = o.h * s;
+    const anchor = (pos: number, len: number, full: number) => { const c = (pos + len / 2) / full; return c < 1 / 3 ? 0 : c > 2 / 3 ? 1 : 0.5; };
+    return { x: o.x + (o.w - w) * anchor(o.x, o.w, info.width), y: o.y + (o.h - h) * anchor(o.y, o.h, info.height), w, h };
+  });
 
   // ---- audio engine ----
   let ctx: AudioContext | null = null;
@@ -136,6 +150,8 @@
           inS = Math.max(0, Math.min(s.inS ?? 0, dur)); outS = Math.max(inS + 0.1, Math.min(s.outS ?? dur, dur));
           if (PRESETS.some((p) => p.id === s.preset)) preset = s.preset;
           loop = !!s.loop;
+          overlayOn = s.overlay ?? true;
+          overlaySize = Math.max(50, Math.min(s.overlaySize ?? 100, 200));
           for (const l of lanes) { const t = s.tracks?.[l.index]; if (t) { l.gain = t.gain ?? 100; l.muted = !!t.muted; l.solo = !!t.solo; } }
         }
       } catch { /* ignore corrupt state */ }
@@ -159,7 +175,7 @@
 
   $effect(() => {
     if (!loaded) return;
-    const s = { inS, outS, preset, loop, tracks: Object.fromEntries(lanes.map((l) => [l.index, { gain: l.gain, muted: l.muted, solo: l.solo }])) };
+    const s = { inS, outS, preset, loop, overlay: overlayOn, overlaySize, tracks: Object.fromEntries(lanes.map((l) => [l.index, { gain: l.gain, muted: l.muted, solo: l.solo }])) };
     try { localStorage.setItem(KEY, JSON.stringify(s)); } catch { /* quota */ }
   });
   $effect(() => { if (video && info) video.src = fileUrl(info.videoUrlPath); });
@@ -246,6 +262,8 @@
     const anySolo = lanes.some((l) => l.solo);
     return {
       name, inS, outS, preset,
+      overlay: overlayOn,
+      overlayRect: overlaySize !== 100 ? (overlayRect ?? undefined) : undefined,
       tracks: lanes.map((l) => ({ index: l.index, gain: l.gain / 100, muted: anySolo ? !l.solo : l.muted })),
     };
   }
@@ -321,6 +339,9 @@
           <video bind:this={video} muted playsinline preload="auto" onclick={toggle}
             onseeked={() => { if (video && !playing) cur = video.currentTime; }}
             onended={() => { if (loop) { seek(inS); play(); } else pause(); }}></video>
+          {#if info.overlay && overlayRect && overlayOn && video}
+            <OverlayLayer main={video} src={fileUrl(info.overlay.filePath)} startS={info.overlay.startS} rect={overlayRect} videoW={info.width} videoH={info.height} />
+          {/if}
           <div class="bigplay" class:show={flash} aria-hidden="true"><Icon n={playing ? "play" : "pause"} size={26} /></div>
         </div>
 
@@ -373,6 +394,18 @@
       <aside class="glass md exp">
         <div class="h2">Export</div>
         <div class="sub" style="margin:2px 0 10px">Selection {fmt(inS)} → {fmt(outS)} ({(outS - inS).toFixed(1)} s)</div>
+        {#if info.overlay}
+          <div class="ovl">
+            <div class="row" style="gap:8px"><span style="flex:1">KeyFraps overlay</span><Toggle bind:checked={overlayOn} label="KeyFraps overlay" disabled={phase === "running"} /></div>
+            {#if overlayOn}
+              <div class="row" style="gap:8px">
+                <span class="sub">Size</span>
+                <input class="rng sm" type="range" min="50" max="200" step="5" aria-label="Overlay size" bind:value={overlaySize} disabled={phase === "running"} style="flex:1;--v:{(overlaySize - 50) / 1.5}%" />
+                <span class="num sub">{overlaySize}%</span>
+              </div>
+            {/if}
+          </div>
+        {/if}
         <div class="col" style="gap:7px">
           {#each PRESETS as p}
             <button class="opt {preset === p.id ? 'on' : ''}" disabled={phase === "running"} onclick={() => (preset = p.id)} style="text-align:left;font:inherit;color:inherit">
@@ -394,6 +427,7 @@
         </div>
         {#if preset === "original"}
           <div class="note"><Icon n="info" size={14} /><span>Audio tracks are kept separate; gain, mute and solo are not applied.</span></div>
+          {#if info.overlay}<div class="note"><Icon n="info" size={14} /><span>Original keeps the overlay as a separate track. Use another preset to burn it in.</span></div>{/if}
         {:else}
           <div class="sub" style="margin-top:8px;font-size:11.5px">Mix = the 5 tracks with the gains, mute and solo set on the left.</div>
         {/if}
@@ -461,6 +495,7 @@
   .ph { position: absolute; top: 0; bottom: 0; width: 2px; margin-left: -1px; background: var(--info); box-shadow: 0 0 8px var(--info); pointer-events: none; z-index: 4; }
   .ph::before { content: ""; position: absolute; top: 0; left: -4px; border: 5px solid transparent; border-top-color: var(--info); }
   .exp { display: flex; flex-direction: column; padding: 16px; min-height: 0; overflow-y: auto; }
+  .ovl { display: flex; flex-direction: column; gap: 8px; margin-bottom: 10px; font-size: 12.5px; font-weight: 600; }
   .estbox { margin-top: 12px; padding: 12px 14px; border-radius: 12px; background: rgba(0,0,0,.25); border: 1px solid var(--line-1); }
   .big { font-size: 26px; font-weight: 700; margin: 2px 0; }
   .done { padding: 10px 12px; margin-top: 10px; border-radius: 12px; background: var(--s1); border: 1px solid var(--line-2); }

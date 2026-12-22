@@ -1,7 +1,8 @@
 //! Export: size-targeted Discord/YouTube re-encodes and stream-copy "Original" cuts via a bundled
 //! `ffmpeg.exe` child process, with progress, cancel and estimates.
 
-use crate::{editor, ff, library, media};
+use crate::editor::{self, Layer, Rect};
+use crate::{ff, library, media};
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -59,6 +60,16 @@ pub struct ExportRequest {
     pub out_s: f64,
     pub preset: Preset,
     pub tracks: Vec<ReqTrack>,
+    /// Burn the KeyFraps layer in (no effect on clips without one, or on "Original").
+    #[serde(default = "yes")]
+    pub overlay: bool,
+    /// Replaces the recorded placement.
+    #[serde(default)]
+    pub overlay_rect: Option<Rect>,
+}
+
+fn yes() -> bool {
+    true
 }
 
 #[derive(Serialize, Debug)]
@@ -139,6 +150,7 @@ struct Source {
     probe: media::Probe,
     file_bytes: u64,
     n_audio: usize,
+    layer: Option<Layer>,
 }
 
 fn even(v: f64) -> u32 {
@@ -212,6 +224,7 @@ fn source(clips: &Path, name: &str) -> Result<Source, String> {
         probe,
         file_bytes,
         n_audio,
+        layer: editor::layer_info(&path).map_err(|e| format!("{e:#}"))?,
     })
 }
 
@@ -224,6 +237,9 @@ fn validate(req: &mut ExportRequest, src: &Source) -> Result<(), String> {
     req.out_s = req.out_s.clamp(0.0, d);
     if req.out_s - req.in_s < 0.1 {
         return Err("selection is too short".into());
+    }
+    if req.overlay_rect.is_some_and(|r| !r.valid()) {
+        return Err("invalid overlay position".into());
     }
     Ok(())
 }
@@ -295,6 +311,34 @@ fn audio_graph(tracks: &[ReqTrack], n_audio: usize) -> Option<String> {
     Some(parts.join(";"))
 }
 
+/// Where to burn the layer in, if at all: it must be switched on and overlap the selection.
+fn burn_in(req: &ExportRequest, src: &Source) -> Option<Rect> {
+    let l = src.layer.filter(|_| req.overlay)?;
+    (req.in_s < l.end_s && req.out_s > l.start_s).then(|| req.overlay_rect.unwrap_or(l.rect))
+}
+
+/// Filter chains compositing the layer of input 1 onto the game video. The result is left open so
+/// that the caller can append further filters.
+fn overlay_graph(r: Rect) -> String {
+    // yuv420 overlays sit on even pixels.
+    let pos = |v: f64| (v / 2.0).round() as i64 * 2;
+    // The layer is colour (premultiplied) over alpha, both BT.709 limited range. It is merged and
+    // scaled premultiplied, then handed to `overlay` as straight alpha: FFmpeg 8.1's
+    // `alpha=premultiplied` blends premultiplied YUV wrongly.
+    format!(
+        "[1:v:1]split[c][a];\
+         [c]crop=iw:ih/2:0:0:exact=1,scale=in_color_matrix=bt709:in_range=tv,format=gbrp[cc];\
+         [a]extractplanes=y,crop=iw:ih/2:0:ih/2,lut=c0='(val-16)*255/219'[aa];\
+         [cc][aa]alphamerge,setparams=alpha_mode=premultiplied,scale={}:{},unpremultiply=inplace=1,\
+         scale=out_color_matrix=bt709:out_range=tv,format=yuva420p[ov];\
+         [0:v:0][ov]overlay={}:{}:format=yuv420:alpha=straight:eof_action=pass:repeatlast=0,",
+        even(r.w),
+        even(r.h),
+        pos(r.x),
+        pos(r.y)
+    )
+}
+
 fn os(s: impl Into<OsString>) -> OsString {
     s.into()
 }
@@ -364,8 +408,26 @@ fn build_args(
         .map(os),
     );
     a.push(clip.into());
+    let overlay = burn_in(req, src);
+    if overlay.is_some() {
+        // A second demuxer for the layer: with one, FFmpeg would queue every decoded game frame
+        // until the first frame of a layer that starts late.
+        a.extend(
+            [
+                "-ss".into(),
+                format!("{:.3}", req.in_s),
+                "-protocol_whitelist".into(),
+                "file".into(),
+                "-f".into(),
+                "mov".into(),
+                "-i".into(),
+            ]
+            .map(os),
+        );
+        a.push(clip.into());
+    }
     a.extend(["-t".into(), format!("{dur:.3}")].map(os));
-    let mut vf = String::from("[0:v:0]");
+    let mut vf = overlay.map_or_else(|| "[0:v:0]".into(), overlay_graph);
     if pl.height != src.probe.height {
         vf += &format!("scale={}:{},", pl.width, pl.height);
     }
@@ -782,6 +844,8 @@ pub fn debug_cli(args: &[String]) -> i32 {
         out_s,
         preset,
         tracks,
+        overlay: true,
+        overlay_rect: None,
     };
     match estimate_for(&clips, &req) {
         Ok(e) => println!("estimate: {e:?}"),
@@ -815,5 +879,431 @@ pub fn debug_cli(args: &[String]) -> i32 {
             eprintln!("error: {e}");
             1
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const RECT: Rect = Rect {
+        x: 840.0,
+        y: 40.0,
+        w: 400.0,
+        h: 200.0,
+    };
+
+    fn src(layer: bool) -> Source {
+        Source {
+            probe: media::Probe {
+                duration_s: 6.0,
+                width: 1280,
+                height: 720,
+                fps: 60.0,
+            },
+            file_bytes: 1_000_000,
+            n_audio: 6,
+            layer: layer.then_some(Layer {
+                rect: RECT,
+                pts_s: 2.0,
+                start_s: 2.0,
+                end_s: 4.0,
+            }),
+        }
+    }
+
+    fn req(preset: Preset, overlay: bool, in_s: f64, out_s: f64) -> ExportRequest {
+        ExportRequest {
+            name: "Streak_x.mp4".into(),
+            in_s,
+            out_s,
+            preset,
+            tracks: Vec::new(),
+            overlay,
+            overlay_rect: None,
+        }
+    }
+
+    fn args(r: &ExportRequest, s: &Source, hw: bool) -> Vec<String> {
+        let pl = plan(r, s);
+        build_args(
+            Path::new("c.mp4"),
+            Path::new("o.mp4"),
+            r,
+            s,
+            &pl,
+            5000,
+            "h264_mf",
+            hw,
+        )
+        .into_iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect()
+    }
+
+    fn graph(a: &[String]) -> &str {
+        &a[a.iter().position(|x| x == "-filter_complex").unwrap() + 1]
+    }
+
+    #[test]
+    fn overlay_defaults_to_on() {
+        let r: ExportRequest =
+            serde_json::from_str(r#"{"name":"a","inS":0,"outS":1,"preset":"youtube","tracks":[]}"#)
+                .unwrap();
+        assert!(r.overlay && r.overlay_rect.is_none());
+    }
+
+    #[test]
+    fn overlay_off_or_not_applicable_keeps_the_plain_command() {
+        let on = |i, o| req(Preset::Discord, true, i, o);
+        for hw in [false, true] {
+            let plain = args(&on(0.0, 6.0), &src(false), hw);
+            assert!(!graph(&plain).contains("overlay"));
+            assert_eq!(
+                args(&req(Preset::Discord, false, 0.0, 6.0), &src(true), hw),
+                plain
+            );
+        }
+        // Selections before or after the layer.
+        for (i, o) in [(0.0, 2.0), (4.0, 6.0)] {
+            assert_eq!(
+                args(&on(i, o), &src(true), false),
+                args(&on(i, o), &src(false), false)
+            );
+        }
+        let original = req(Preset::Original, true, 0.0, 6.0);
+        assert_eq!(
+            args(&original, &src(true), false),
+            args(&original, &src(false), false)
+        );
+    }
+
+    #[test]
+    fn overlay_is_composited_before_scaling_from_a_second_input() {
+        let r = req(Preset::Discord, true, 1.0, 5.0);
+        let s = src(true);
+        let pl = Plan {
+            width: 854,
+            height: 480,
+            fps: 30.0,
+            video_kbps: 900,
+            h265: false,
+            copy: false,
+        };
+        let a: Vec<String> = build_args(
+            Path::new("c.mp4"),
+            Path::new("o.mp4"),
+            &r,
+            &s,
+            &pl,
+            900,
+            "h264_amf",
+            true,
+        )
+        .into_iter()
+        .map(|a| a.to_string_lossy().into_owned())
+        .collect();
+        assert_eq!(a.iter().filter(|x| *x == "-i").count(), 2);
+        assert_eq!(a.iter().filter(|x| *x == "1.000").count(), 2);
+        assert_eq!(a.iter().filter(|x| *x == "-hwaccel").count(), 1);
+        assert!(graph(&a).contains(
+            "[0:v:0][ov]overlay=840:40:format=yuv420:alpha=straight:eof_action=pass:repeatlast=0,\
+             scale=854:480,fps=30,format=nv12[v]"
+        ));
+        assert!(graph(&a).contains("scale=400:200,"));
+    }
+
+    #[test]
+    fn placement_override_may_leave_the_picture() {
+        let mut r = req(Preset::Youtube, true, 0.0, 6.0);
+        r.overlay_rect = Some(Rect {
+            x: -101.0,
+            y: 700.0,
+            w: 601.0,
+            h: 300.0,
+        });
+        let a = args(&r, &src(true), false);
+        assert!(graph(&a).contains("scale=600:300,"));
+        assert!(graph(&a).contains("overlay=-102:700:"));
+        r.overlay_rect = Some(Rect {
+            x: f64::NAN,
+            ..RECT
+        });
+        assert!(validate(&mut r, &src(true)).is_err());
+    }
+
+    // ---- real export ----
+
+    fn ffmpeg(args: &[&str]) -> Vec<u8> {
+        let o = ff::command()
+            .args(["-v", "error"])
+            .args(args)
+            .output()
+            .unwrap();
+        assert!(o.status.success(), "{}", String::from_utf8_lossy(&o.stderr));
+        o.stdout
+    }
+
+    /// 6 s of flat blue with 6 audio tracks and a layer: semi-transparent amber at (20,20), opaque
+    /// green at (220,20), nothing elsewhere. `from`/`len` place the layer on the timeline.
+    fn make_clip(dir: &Path, name: &str, from: &str, len: &str) {
+        let conv = "scale=out_color_matrix=bt709:out_range=tv,format=yuv420p";
+        let enc = [
+            "-c:v",
+            "libopenh264",
+            "-b:v",
+            "12M",
+            "-color_range",
+            "tv",
+            "-colorspace",
+            "bt709",
+        ];
+        let path = |f: &str| dir.join(f).to_string_lossy().into_owned();
+        let (main, layer, out) = (path("main.mp4"), path("layer.mp4"), path(name));
+        let color =
+            |c: &str, s: &str, d: &str| format!("color=c={c}:s={s}:r=60:d={d},format=rgb24");
+        let lavfi = |c: String| ["-f".to_string(), "lavfi".into(), "-i".into(), c];
+        let run = |v: Vec<String>| ffmpeg(&v.iter().map(String::as_str).collect::<Vec<_>>());
+
+        let mut a: Vec<String> = lavfi(color("0x3C64A0", "1280x720", "6")).into();
+        a.extend(["-vf".into(), conv.into()]);
+        a.extend(enc.map(String::from));
+        a.push(main.clone());
+        run(a);
+
+        let mut a: Vec<String> = Vec::new();
+        a.extend(lavfi(color("black", "400x400", len)));
+        for c in ["0x786414", "0x808080", "0x14DC3C", "white"] {
+            a.extend(lavfi(color(c, "160x160", len)));
+        }
+        a.extend([
+            "-filter_complex".into(),
+            format!(
+                "[0][1]overlay=20:20:format=rgb[a];[a][2]overlay=20:220:format=rgb[b];\
+                 [b][3]overlay=220:20:format=rgb[c];[c][4]overlay=220:220:format=rgb,{conv}[v]"
+            ),
+            "-map".into(),
+            "[v]".into(),
+        ]);
+        a.extend(enc.map(String::from));
+        a.push(layer.clone());
+        run(a);
+
+        let mut a: Vec<String> = vec!["-i".into(), main];
+        a.extend(lavfi("sine=d=6".into()));
+        a.extend(["-itsoffset".into(), from.into(), "-i".into(), layer]);
+        a.extend(["-map", "0:v"].map(String::from));
+        for _ in 0..6 {
+            a.extend(["-map", "1:a"].map(String::from));
+        }
+        a.extend(
+            [
+                "-map",
+                "2:v",
+                "-c:v",
+                "copy",
+                "-c:a",
+                "aac",
+                "-metadata",
+                r#"comment={"streak_layer":{"v":1,"x":840.0,"y":40.0,"w":400.0,"h":200.0}}"#,
+                "-metadata:s:v:1",
+                "title=Overlay",
+                "-disposition:v:1",
+                "0",
+            ]
+            .map(String::from),
+        );
+        a.push(out);
+        run(a);
+    }
+
+    fn pixel(file: &Path, t: f64, (x, y): (usize, usize)) -> [i32; 3] {
+        let raw = ffmpeg(&[
+            "-ss",
+            &format!("{t:.3}"),
+            "-i",
+            &file.to_string_lossy(),
+            "-frames:v",
+            "1",
+            "-vf",
+            "scale=in_color_matrix=bt709:in_range=tv,format=rgb24",
+            "-f",
+            "rawvideo",
+            "-",
+        ]);
+        let w = if raw.len() == 854 * 480 * 3 {
+            854
+        } else {
+            1280
+        };
+        let o = (y * w + x) * 3;
+        [raw[o].into(), raw[o + 1].into(), raw[o + 2].into()]
+    }
+
+    /// Probe points in the 1280x720 picture: semi, opaque, transparent part of the layer.
+    const PTS: [(usize, usize); 3] = [(940, 140), (1140, 140), (1040, 140)];
+    const BG: [i32; 3] = [60, 100, 160];
+    // Premultiplied over: (120,100,20) + BG * 127/255.
+    const SEMI: [i32; 3] = [150, 150, 100];
+    const OPAQUE: [i32; 3] = [20, 220, 60];
+
+    #[track_caller]
+    fn check(file: &Path, t: f64, pts: [(usize, usize); 3], on: bool) {
+        let want = if on { [SEMI, OPAQUE, BG] } else { [BG, BG, BG] };
+        for (p, want) in pts.into_iter().zip(want) {
+            let got = pixel(file, t, p);
+            println!("{} t={t} {p:?} got {got:?} want {want:?}", file.display());
+            assert!(got.iter().zip(want).all(|(g, w)| (g - w).abs() <= 5));
+        }
+    }
+
+    /// `cargo test -p streak-ui -- --ignored --nocapture` (needs the bundled ffmpeg and a GPU for
+    /// the hardware path). Writes to `STREAK_TEST_DIR` or a temp folder.
+    #[test]
+    #[ignore = "runs ffmpeg"]
+    fn real_export_blends_the_layer() {
+        let dir = std::env::var_os("STREAK_TEST_DIR").map_or_else(
+            || std::env::temp_dir().join("streak-layer-test"),
+            PathBuf::from,
+        );
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let full = "Streak_Full_2026-01-01_00-00-00.mp4";
+        let late = "Streak_Late_2026-01-01_00-00-00.mp4";
+        make_clip(&dir, full, "0", "6");
+        make_clip(&dir, late, "2", "2");
+
+        let export = |name: &str, preset, overlay, i: f64, o: f64| {
+            let mut r = req(preset, overlay, i, o);
+            r.name = name.into();
+            run_export(&dir, &r, &Job::default(), |_, _| {}).unwrap().0
+        };
+        let frames = |f: &Path| media::probe(f).unwrap().duration_s;
+
+        let l = editor::layer_info(&dir.join(late)).unwrap().unwrap();
+        assert!(
+            (l.start_s - 2.0).abs() < 0.02 && (l.end_s - 4.0).abs() < 0.02,
+            "{l:?}"
+        );
+
+        // Editor backend: preview copy rebased to 0, also into a cache that predates it.
+        let clip = editor::open_clip(&dir, late).unwrap();
+        assert_eq!((clip.width, clip.height, clip.tracks.len()), (1280, 720, 6));
+        let ov = clip.overlay.unwrap();
+        assert!((ov.start_s - 2.0).abs() < 0.02);
+        std::fs::remove_file(&ov.file_path).unwrap();
+        let p = PathBuf::from(
+            editor::open_clip(&dir, late)
+                .unwrap()
+                .overlay
+                .unwrap()
+                .file_path,
+        );
+        let pr = media::probe(&p).unwrap();
+        assert!(
+            pr.height == 400 && (pr.duration_s - 2.0).abs() < 0.02,
+            "{pr:?}"
+        );
+
+        // On and off.
+        check(
+            &export(full, Preset::Youtube, true, 0.0, 6.0),
+            1.0,
+            PTS,
+            true,
+        );
+        check(
+            &export(full, Preset::Youtube, false, 0.0, 6.0),
+            1.0,
+            PTS,
+            false,
+        );
+
+        // Late start and early end: nothing outside 2..4 s, and the game video runs to the end.
+        let f = export(late, Preset::Youtube, true, 0.0, 6.0);
+        assert!((frames(&f) - 6.0).abs() < 0.1);
+        for (t, on) in [
+            (0.5, false),
+            (1.95, false),
+            (2.05, true),
+            (3.9, true),
+            (4.1, false),
+            (5.9, false),
+        ] {
+            check(&f, t, PTS, on);
+        }
+
+        // Trimmed: clip 1..5 s, so the layer is at 1..3 s of the output.
+        let f = export(late, Preset::Youtube, true, 1.0, 5.0);
+        assert!((frames(&f) - 4.0).abs() < 0.1);
+        for (t, on) in [
+            (0.9, false),
+            (1.1, true),
+            (2.9, true),
+            (3.1, false),
+            (3.9, false),
+        ] {
+            check(&f, t, PTS, on);
+        }
+        // Selections that barely touch the layer may leave it without a single frame.
+        for (i, o) in [(3.995, 6.0), (0.0, 2.005)] {
+            let f = export(late, Preset::Youtube, true, i, o);
+            assert!((frames(&f) - (o - i)).abs() < 0.1);
+            check(&f, 1.0, PTS, false);
+        }
+
+        // Trim starting inside the layer.
+        check(
+            &export(late, Preset::Youtube, true, 3.0, 6.0),
+            0.5,
+            PTS,
+            true,
+        );
+
+        // Original keeps the track, the tag and the disposition.
+        let f = export(late, Preset::Original, true, 0.0, 6.0);
+        check(&f, 3.0, PTS, false);
+        assert!(
+            editor::layer_info(&f)
+                .unwrap()
+                .is_some_and(|l| (l.start_s - 2.0).abs() < 0.05)
+        );
+        assert_eq!(media::probe(&f).unwrap().height, 720);
+
+        // Downscaled Discord output, software and hardware decode, plus placement partly outside.
+        let s = source(&dir, late).unwrap();
+        let pl = Plan {
+            width: 854,
+            height: 480,
+            fps: 30.0,
+            video_kbps: 4000,
+            h265: false,
+            copy: false,
+        };
+        let run = |r: &ExportRequest, enc: &str, hw: bool, file: &str| {
+            let out = dir.join(file);
+            let a = build_args(&dir.join(late), &out, r, &s, &pl, 4000, enc, hw);
+            if let Err(RunErr::Failed(e)) = run_ffmpeg(&a, 6.0, &Job::default(), &mut |_| {}) {
+                panic!("{e}");
+            }
+            out
+        };
+        let small = PTS.map(|(x, y)| (x * 2 / 3, y * 2 / 3));
+        let mut r = req(Preset::Discord, true, 0.0, 6.0);
+        let sw = run(&r, "libopenh264", false, "sw.mp4");
+        check(&sw, 3.0, small, true);
+        check(&sw, 5.0, small, false);
+        let (enc, _) = encoder_chain(false)[0];
+        let hw = run(&r, enc, true, "hw.mp4");
+        check(&hw, 3.0, small, true);
+        check(&hw, 5.0, small, false);
+        // Half off the right edge: the semi part moves to x = 1180, the opaque part is cut off.
+        r.overlay_rect = Some(Rect { x: 1080.0, ..RECT });
+        let f = run(&r, "libopenh264", false, "edge.mp4");
+        let got = pixel(&f, 3.0, (1180 * 2 / 3, 140 * 2 / 3));
+        assert!(
+            got.iter().zip(SEMI).all(|(g, w)| (g - w).abs() <= 5),
+            "{got:?}"
+        );
     }
 }

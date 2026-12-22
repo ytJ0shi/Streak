@@ -17,6 +17,9 @@ pub struct MonitorInfo {
     pub adapter_name: String,
     /// Index of that adapter in DXGI enumeration order.
     pub adapter_index: u32,
+    /// Top-left corner on the virtual desktop in physical pixels.
+    pub x: i32,
+    pub y: i32,
     /// Current resolution in physical pixels.
     pub width: u32,
     pub height: u32,
@@ -94,6 +97,8 @@ pub fn enumerate_monitors() -> Result<Vec<MonitorInfo>> {
                     name,
                     adapter_name: adapter_name.clone(),
                     adapter_index: a,
+                    x: desc.DesktopCoordinates.left,
+                    y: desc.DesktopCoordinates.top,
                     width,
                     height,
                     refresh_hz,

@@ -1,10 +1,14 @@
 //! GPU BGRA -> NV12 (+ optional scale) with `ID3D11VideoProcessor`.
-use anyhow::{Context, Result, anyhow};
+use crate::gpu::GpuContext;
+use crate::pool::{Nv12Frame, SurfacePool};
+use anyhow::{Context, Result, anyhow, bail};
 use std::collections::HashMap;
 use std::mem::ManuallyDrop;
 use windows::Win32::Foundation::RECT;
 use windows::Win32::Graphics::Direct3D11::*;
-use windows::Win32::Graphics::Dxgi::Common::DXGI_RATIONAL;
+use windows::Win32::Graphics::Dxgi::Common::{
+    DXGI_FORMAT_B8G8R8A8_UNORM, DXGI_RATIONAL, DXGI_SAMPLE_DESC,
+};
 use windows::core::Interface;
 
 /// Upper bound for cached views before the caches are flushed (pool textures are recycled, so this
@@ -155,5 +159,85 @@ impl Converter {
             r.context("VideoProcessorBlt")?;
             Ok(())
         }
+    }
+}
+
+/// Turns an image built on the CPU (BGRA) into NV12 pool surfaces on the capture device, scaled to
+/// the pool's size. Upload only; nothing is ever read back.
+pub struct ImageConverter {
+    context: ID3D11DeviceContext,
+    texture: ID3D11Texture2D,
+    converter: Converter,
+    src: (u32, u32),
+    dst: (u32, u32),
+}
+
+impl ImageConverter {
+    pub fn new(gpu: &GpuContext, src: (u32, u32), dst: (u32, u32), fps: u32) -> Result<Self> {
+        if src.0 == 0 || src.1 == 0 || dst.0 == 0 || dst.1 == 0 {
+            bail!("empty image ({src:?} -> {dst:?})");
+        }
+        let desc = D3D11_TEXTURE2D_DESC {
+            Width: src.0,
+            Height: src.1,
+            MipLevels: 1,
+            ArraySize: 1,
+            Format: DXGI_FORMAT_B8G8R8A8_UNORM,
+            SampleDesc: DXGI_SAMPLE_DESC {
+                Count: 1,
+                Quality: 0,
+            },
+            Usage: D3D11_USAGE_DEFAULT,
+            BindFlags: (D3D11_BIND_RENDER_TARGET.0 | D3D11_BIND_SHADER_RESOURCE.0) as u32,
+            ..Default::default()
+        };
+        let mut texture = None;
+        // SAFETY: valid desc and out pointer.
+        unsafe { gpu.device.CreateTexture2D(&desc, None, Some(&mut texture)) }
+            .context("CreateTexture2D BGRA")?;
+        Ok(Self {
+            context: gpu.context.clone(),
+            texture: texture.context("no texture returned")?,
+            converter: Converter::new(&gpu.device, &gpu.context, src, dst, fps)?,
+            src,
+            dst,
+        })
+    }
+
+    /// Replaces the image; `bgra` is `width * height * 4` bytes of the source size, top-down.
+    pub fn upload(&mut self, bgra: &[u8]) -> Result<()> {
+        if bgra.len() as u64 != u64::from(self.src.0) * u64::from(self.src.1) * 4 {
+            bail!("image has {} bytes for {:?}", bgra.len(), self.src);
+        }
+        // SAFETY: the buffer covers the whole texture at this row pitch (checked above). The device
+        // is multithread protected, so sharing the immediate context with capture is allowed.
+        unsafe {
+            self.context.UpdateSubresource(
+                &self.texture,
+                0,
+                None,
+                bgra.as_ptr().cast(),
+                self.src.0 * 4,
+                0,
+            );
+        }
+        Ok(())
+    }
+
+    /// Converts the current image into the next free surface. `None` while the pool is saturated.
+    pub fn frame(
+        &mut self,
+        pool: &mut dyn SurfacePool,
+        ts_us: i64,
+        index: u64,
+    ) -> Result<Option<Nv12Frame>> {
+        let Some(surface) = pool.acquire() else {
+            return Ok(None);
+        };
+        self.converter
+            .convert(&self.texture, &surface.texture, surface.array_index)?;
+        Ok(Some(Nv12Frame::new(
+            surface, ts_us, index, self.dst.0, self.dst.1,
+        )))
     }
 }

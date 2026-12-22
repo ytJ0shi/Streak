@@ -21,6 +21,7 @@ mod pool;
 mod session;
 mod wgc;
 
+pub use convert::ImageConverter;
 pub use gpu::{GpuContext, GpuVendor};
 pub use monitors::{MonitorInfo, enumerate_monitors};
 pub use pool::{Nv12Frame, Nv12Pool, Surface, SurfacePool};

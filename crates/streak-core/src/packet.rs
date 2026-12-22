@@ -15,6 +15,16 @@ pub struct Rational {
     pub den: i32,
 }
 
+/// Where an overlay layer sits, in pixels of the main video. `w`/`h` is the size of one half
+/// (colour on top, alpha as grey below) as shown.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct LayerPlacement {
+    pub x: f64,
+    pub y: f64,
+    pub w: f64,
+    pub h: f64,
+}
+
 /// Everything the muxer needs to create an output stream, independent of FFmpeg types.
 #[derive(Debug, Clone)]
 pub struct StreamInfo {
@@ -37,6 +47,9 @@ pub struct StreamInfo {
     pub channels: u16,
     /// Track title written as stream metadata, e.g. `"Game"`.
     pub title: Option<String>,
+    /// `Some` marks an overlay layer: an extra video track that never counts as the main video
+    /// (no influence on keyframes, eviction, cutting or time zero).
+    pub layer: Option<LayerPlacement>,
 }
 
 /// One encoded packet.
