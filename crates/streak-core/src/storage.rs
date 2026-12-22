@@ -238,8 +238,10 @@ impl Ring {
         Some(off)
     }
 
+    /// The newest slot of packet `seq`. There can be an older, abandoned one (already evicted) if the
+    /// buffer switched to RAM and back while the packet was being written.
     fn find(&mut self, seq: u64) -> Option<&mut Alloc> {
-        let i = self.allocs.partition_point(|a| a.seq < seq);
+        let i = self.allocs.partition_point(|a| a.seq <= seq).checked_sub(1)?;
         self.allocs.get_mut(i).filter(|a| a.seq == seq)
     }
 
