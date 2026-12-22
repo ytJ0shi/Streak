@@ -381,14 +381,14 @@ impl Drop for VideoEncoder {
 /// FFmpeg's NVENC wrapper crashes (segfault) when the NVIDIA driver DLLs are missing, so check first.
 fn require_nvenc_driver() -> Result<()> {
     use windows::Win32::Foundation::FreeLibrary;
-    use windows::Win32::System::LibraryLoader::LoadLibraryW;
+    use windows::Win32::System::LibraryLoader::{LOAD_LIBRARY_SEARCH_SYSTEM32, LoadLibraryExW};
     use windows::core::w;
     for (name, dll) in [
         ("nvcuda.dll", w!("nvcuda.dll")),
         ("nvEncodeAPI64.dll", w!("nvEncodeAPI64.dll")),
     ] {
         // SAFETY: loads a system DLL by name and immediately releases it again.
-        match unsafe { LoadLibraryW(dll) } {
+        match unsafe { LoadLibraryExW(dll, None, LOAD_LIBRARY_SEARCH_SYSTEM32) } {
             Ok(h) => {
                 let _ = unsafe { FreeLibrary(h) };
             }

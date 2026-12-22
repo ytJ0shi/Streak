@@ -358,7 +358,12 @@ fn apply(st: &mut State, want: HashSet<Key>, shared: &Arc<Shared>, procs: Option
             .map_or("?", |p| p.exe.as_str());
         match spawn(SourceKind::Process { pid: k.1 }, k.0, shared.clone()) {
             Ok(h) => {
-                tracing::info!("audio source added: {} {exe} pid {}", k.0.title(), k.1);
+                // System is every other app: don't record what the user runs.
+                if k.0 == Track::System {
+                    tracing::info!("audio source added: {} pid {}", k.0.title(), k.1);
+                } else {
+                    tracing::info!("audio source added: {} {exe} pid {}", k.0.title(), k.1);
+                }
                 st.live.insert(k, h);
             }
             Err(e) => tracing::error!("{e:#}"),

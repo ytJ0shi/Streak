@@ -95,10 +95,8 @@ pub fn cache_dir(clips: &Path, name: &str) -> PathBuf {
 }
 
 pub(crate) fn stream_info(path: &Path) -> Result<(usize, String)> {
-    use rsmpeg::avformat::AVFormatContextInput;
     use rsmpeg::ffi;
-    let c = std::ffi::CString::new(path.to_string_lossy().as_bytes())?;
-    let ctx = AVFormatContextInput::open(&c)?;
+    let ctx = media::open_clip(path)?;
     let audio = ctx
         .streams()
         .iter()
@@ -143,10 +141,8 @@ fn layer_rect(comment: &str) -> Option<Rect> {
 
 /// `Some` if the file has a second video stream and a valid placement tag.
 pub(crate) fn layer_info(path: &Path) -> Result<Option<Layer>> {
-    use rsmpeg::avformat::AVFormatContextInput;
     use rsmpeg::ffi;
-    let c = std::ffi::CString::new(path.to_string_lossy().as_bytes())?;
-    let ctx = AVFormatContextInput::open(&c)?;
+    let ctx = media::open_clip(path)?;
     let Some(rect) = ctx
         .metadata()
         .and_then(|m| {
