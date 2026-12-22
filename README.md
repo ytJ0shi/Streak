@@ -166,7 +166,7 @@ Cargo workspace: `streak-core` (config, buffer, IPC), `streak-capture`, `streak-
 No telemetry, no accounts, and your clips and logs stay on your disk. Streak uses the network for two things only:
 
 - **Update check**: the Streak window asks GitHub for the latest version. GitHub sees your IP address, as with any download. You can turn the automatic check off.
-- **CS2 events**: a listener that only this PC can reach (`127.0.0.1`, default port 38475).
+- **CS2 events**: CS2 sends events such as kills directly to Streak on your own computer. This never leaves your PC, and other devices can't connect to it (local address `127.0.0.1`, default port 38475).
 
 ## Feedback
 
