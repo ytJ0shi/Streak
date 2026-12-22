@@ -5,6 +5,9 @@
 
 use serde::{Deserialize, Serialize};
 
+/// Named mutex held by a running `streak.exe` for as long as the process lives.
+pub const RECORDER_MUTEX: &str = r"Local\StreakSingleInstance";
+
 /// Maximum length of one request/response line.
 pub const MAX_LINE: u64 = 64 * 1024;
 
@@ -49,6 +52,8 @@ pub enum Request {
     SetPaused {
         paused: bool,
     },
+    /// Exit cleanly like the tray "Quit", finishing any clip being saved (sent before an update).
+    Quit,
 }
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]

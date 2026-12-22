@@ -10,6 +10,7 @@
   import { loadConfig, refreshStatus } from "./lib/state.svelte";
   import { getUiSettings, takePendingOpen, onOpenClip, type Effect } from "./lib/api";
   import { applyTheme } from "./lib/theme";
+  import { upd, checkForUpdate } from "./lib/update.svelte";
 
   let route = $state<"library" | "settings" | "editor">("library");
   let editing = $state("");
@@ -24,7 +25,11 @@
     const lg = CSS.supports("backdrop-filter", "url(#lg) blur(1px)") && localStorage.getItem("lg") !== "off";
     document.documentElement.classList.toggle("no-lg", !lg);
     applyTheme("frost");
-    getUiSettings().then((s) => { fx = s.window_effect; applyTheme(s.theme); }).catch(() => {});
+    getUiSettings().then((s) => {
+      fx = s.window_effect; applyTheme(s.theme);
+      upd.auto = s.auto_update_check ?? true;
+      if (upd.auto) checkForUpdate(true);
+    }).catch(() => {});
     const mockClip = import.meta.env.DEV && !("__TAURI_INTERNALS__" in window) ? new URLSearchParams(location.search).get("editor") : null;
     if (mockClip) { editing = mockClip; route = "editor"; } // dev-only: open the editor against lib/editorMock.ts
     const openClip = (n: string) => { editing = n; route = "editor"; };
@@ -59,6 +64,9 @@
         {/each}
       {/if}
       <div style="flex:1"></div>
+      {#if upd.version}
+        <button class="nav" onclick={() => { section = "general"; route = "settings"; }} style="border:0;background:none;font:inherit;height:32px"><Icon n="refresh" size={16} /><span>Update to {upd.version}</span></button>
+      {/if}
       <div class="sub" style="padding:6px 10px;font-size:11px">Streak {__APP_VERSION__}</div>
     </aside>
     <main class="col" style="flex:1;gap:12px;padding-top:2px;min-height:0">

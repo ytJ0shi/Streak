@@ -11,7 +11,7 @@
 | `streak.exe` | Tray, capture, audio, ring buffer, hotkey, toast, game events | Always running (autostart) |
 | `streak-ui.exe` | Settings, clip library, editor (Tauri 2 + WebView2) | Only while a window is open |
 
-They talk over a local named pipe (`\\.\pipe\streak`) with JSON messages.
+They talk over a local named pipe (`\\.\pipe\streak-<session id>`) with JSON messages.
 
 ## Pipeline
 ```
@@ -47,6 +47,13 @@ Save: remux buffered packets → MP4 (1 video + 6 audio tracks + markers), no re
 - **Own toast window** with `WDA_EXCLUDEFROMCAPTURE`, because WinRT toasts would appear in monitor captures.
 - **Fortnite events without touching the game**: match state and death come from the game's own log file; kills from the elimination counter on our own WGC frame. The only CPU readback in the capture path is that small ROI, and only while the log says the local player is alive in a match.
 
+## In-app updates
+- Source: `latest.json` on the newest GitHub Release. Only `streak-ui.exe` goes online; the recorder does no networking.
+- `tauri-plugin-updater`, reached only through the `update_check` / `update_install` commands (no updater permissions for the webview). Checked when the UI opens (can be turned off); installed only on click, never during an export.
+- Signed with minisign; the public key is in `tauri.conf.json`, the private key in the `TAURI_SIGNING_PRIVATE_KEY` Actions secret. Losing it means installed copies can no longer update. `requireSignedVersion` stops an old signed installer being offered as a new one.
+- Install: download + verify → IPC `quit` (the recorder finishes the clip being written) → NSIS installer (passive, `/UPDATE`), which starts the recorder (`installer/hooks.nsh`) and the UI again. The replay buffer is lost.
+- Release: run `.github/workflows/release.yml` by hand after bumping the version. It pins the FFmpeg build named in `scripts/licenses/ffmpeg-notice.txt`.
+
 ## M0 results (2026-12-17, RX 7800 XT, Ryzen 7 3700X)
 Details are in each `spikes/*/README.md`.
 | Spike | Result |
@@ -71,7 +78,7 @@ Known issues carried into M1:
 | M2 ✅ | Six audio tracks + master, mic centred, A/V sync. Clips: 1 HEVC + 6 AAC (Master default), audio within ~10 ms of video. ~1.4 % CPU total, ~125 MB. Windows system sounds (no app process) are not in the System track. Possible optimisation: skip encoding silent tracks (AAC is about half the CPU) |
 | M3 ✅ | Tray (design icons), toast hidden from capture (`WDA_EXCLUDEFROMCAPTURE`), save sound, autostart (HKCU Run), single instance, game detection (foreground exe, `PROCESS_QUERY_LIMITED_INFORMATION` only), live RAM↔SSD buffer migration, HDD warning, recycle-bin cleanup with favourites. Apple Music audio comes from `AMPLibraryAgent.exe` |
 | M4 ✅ | CS2 GSI events -> clip policy -> auto clips (`_auto.mp4`), markers as MP4 chapters + sidecar `.json` |
-| M5 ✅ | UI (`streak-ui.exe`, Tauri 2 + Svelte 5): status strip, all settings, clip library (thumbnails, hover preview, badges, favourites, live updates). V2 "Frost" theme default (Photon/Ember selectable). Recorder ↔ UI over `\\.\pipe\streak` (`streak-core::ipc`) |
+| M5 ✅ | UI (`streak-ui.exe`, Tauri 2 + Svelte 5): status strip, all settings, clip library (thumbnails, hover preview, badges, favourites, live updates). V2 "Frost" theme default (Photon/Ember selectable). Recorder ↔ UI over `\\.\pipe\streak-<session id>` (`streak-core::ipc`) |
 | M6 ✅ | Editor: trim, track volumes, export presets (Discord ≤20 MB, Nitro Basic ≤50 MB, YouTube, Original). Preview: `<video>` + WebAudio per track from remuxed `.m4a`s. Export and remux run the bundled `ffmpeg.exe` (LGPL build, shipped next to the exes) as a child process: decode → trim → amix with track gains → `h264`/`hevc` via NVENC/AMF by installed GPU, falling back to `*_mf`; "Original" = stream-copy cut that keeps all tracks |
 | M7 ✅ | V1 polish: per-user NSIS installer (Tauri bundler, user picks drive; ships `streak.exe`, `streak-ui.exe`, FFmpeg DLLs + `ffmpeg.exe`; clean uninstall), log files + crash resilience, toast/tray → open the clip in the editor, known nits |
 | M8 ⚠️ | NVENC. `GpuContext.vendor` (DXGI `VendorId`) drives `encoder = "auto"` (config; also `amf`/`nvenc`/`mf`): AMD → `*_amf`, NVIDIA → `*_nvenc`, then `*_mf` as last resort; a forced or failing encoder falls through the chain with a log line (NVENC AV1 → NVENC HEVC on pre-RTX 40). NVENC: D3D11 NV12 hw frames, preset p4, tune hq, rc vbr, no B-frames, fixed GOP, `forced-idr`, `no-scenecut` (same GOP-aligned buffer as AMF). NVENC is only checked for `nvcuda.dll`/`nvEncodeAPI64.dll` first (FFmpeg segfaults without them). Export picks nvenc/amf by adapter vendors (`-preset p5 -rc vbr`). `StatusInfo.encoder` shows e.g. "NVENC HEVC". **NVENC is untested on real NVIDIA hardware** (dev PC is AMD only) |

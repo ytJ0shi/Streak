@@ -133,6 +133,31 @@ impl Job {
 pub struct Exports {
     jobs: Mutex<HashMap<String, Arc<Job>>>,
     next: AtomicU64,
+    /// Set while an update is being installed; read and written under the `jobs` lock.
+    installing: AtomicBool,
+}
+
+/// Blocks new exports until dropped.
+pub struct UpdateLock<'a>(&'a Exports);
+
+impl Exports {
+    /// Fails while an export is running: the update restarts the app and would kill it.
+    pub fn lock_for_update(&self) -> Result<UpdateLock<'_>, String> {
+        let jobs = self.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        if !jobs.is_empty() {
+            return Err("An export is running. Wait for it to finish, then install.".into());
+        }
+        if self.installing.swap(true, Ordering::SeqCst) {
+            return Err("The update is already being installed.".into());
+        }
+        Ok(UpdateLock(self))
+    }
+}
+
+impl Drop for UpdateLock<'_> {
+    fn drop(&mut self) {
+        self.0.installing.store(false, Ordering::SeqCst);
+    }
 }
 
 /// Video plan shared by the estimate and the encoder command line.
@@ -728,11 +753,13 @@ pub fn export_start(
     let clips = library::clips_dir()?;
     let id = format!("exp{}", state.next.fetch_add(1, Ordering::SeqCst) + 1);
     let job = Arc::new(Job::default());
-    state
-        .jobs
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .insert(id.clone(), job.clone());
+    {
+        let mut jobs = state.jobs.lock().unwrap_or_else(|e| e.into_inner());
+        if state.installing.load(Ordering::SeqCst) {
+            return Err("An update is being installed.".into());
+        }
+        jobs.insert(id.clone(), job.clone());
+    }
     let jid = id.clone();
     std::thread::spawn(move || {
         let r = run_export(&clips, &req, &job, |p, eta| {

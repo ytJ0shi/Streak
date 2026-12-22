@@ -26,7 +26,7 @@ export type Monitor = { index: number; name: string; width: number; height: numb
 export type Estimate = { video_kbps: number; total_kbps: number; mb_per_min: number; buffer_ram_mb: number; clip30_mb: number; out_w: number; out_h: number };
 export type Effect = "none" | "mica" | "acrylic";
 export type Theme = "frost" | "photon" | "ember";
-export type UiSettings = { window_effect: Effect; theme: Theme };
+export type UiSettings = { window_effect: Effect; theme: Theme; auto_update_check?: boolean | null };
 
 type Req = { type: "status" } | { type: "reload_config" } | { type: "save_clip" } | { type: "set_paused"; paused: boolean };
 type Resp = ({ type: "status" } & Status) | { type: "ok" } | { type: "error"; message: string };
@@ -55,6 +55,9 @@ export const setFavorite = (name: string, favorite: boolean) => invoke<void>("se
 export const deleteClip = (name: string) => invoke<void>("delete_clip", { name });
 export const revealClip = (name: string) => invoke<void>("reveal_clip", { name });
 export const openLicenses = () => invoke<void>("open_licenses");
+export const updateCheck = () => invoke<string | null>("update_check");
+export const updateInstall = () => invoke<void>("update_install");
+export const onUpdateProgress = (cb: (percent: number | null) => void) => listen<number | null>("update-progress", (e) => cb(e.payload));
 export const openClipsFolder = () => invoke<void>("open_clips_folder");
 export const storageUsage = () => invoke<StorageUsage>("storage_usage");
 

@@ -139,6 +139,24 @@ pub fn start_recorder() -> Result<(), String> {
         .map_err(|e| e.to_string())
 }
 
+/// Whether a `streak.exe` process exists in this session.
+pub fn recorder_running() -> bool {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenMutexW, SYNCHRONIZATION_SYNCHRONIZE};
+    use windows::core::HSTRING;
+    let name = HSTRING::from(streak_core::ipc::RECORDER_MUTEX);
+    // SAFETY: valid name; the handle is closed right away.
+    unsafe {
+        match OpenMutexW(SYNCHRONIZATION_SYNCHRONIZE, false, &name) {
+            Ok(h) => {
+                let _ = CloseHandle(h);
+                true
+            }
+            Err(_) => false,
+        }
+    }
+}
+
 /// Free bytes on the volume holding `path` (0 on failure; walks up to an existing ancestor).
 pub fn free_space(path: &std::path::Path) -> u64 {
     use std::os::windows::ffi::OsStrExt;
