@@ -12,7 +12,7 @@
 <p align="center">
   <img alt="Platform: Windows 11" src="https://img.shields.io/badge/platform-Windows%2011%20x64-0078d4">
   <img alt="Written in Rust" src="https://img.shields.io/badge/built%20with-Rust-dea584">
-  <img alt="Version 1.2.1" src="https://img.shields.io/badge/version-1.2.1-6f5cff">
+  <img alt="Version 1.3.0" src="https://img.shields.io/badge/version-1.3.0-6f5cff">
 </p>
 
 <p align="center">
