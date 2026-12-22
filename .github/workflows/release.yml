@@ -12,8 +12,8 @@ concurrency:
 
 env:
   RUST_TOOLCHAIN: "1.99.1"
-  # Must be the build named in scripts/licenses/ffmpeg-notice.txt; change both together.
-  FFMPEG_URL: https://github.com/BtbN/FFmpeg-Builds/releases/download/autobuild-2026-12-17-12-44/ffmpeg-n8.1.4-42-g989534991c-win64-lgpl-shared-8.1.zip
+  # Copy of the BtbN build (they delete daily builds). Must be the build named in scripts/licenses/ffmpeg-notice.txt; change both together.
+  FFMPEG_URL: https://github.com/ytJ0shi/Streak/releases/download/deps-ffmpeg-n8.1.4-42-g989534991c/ffmpeg-n8.1.4-42-g989534991c-win64-lgpl-shared-8.1.zip
   FFMPEG_SHA256: 330d6bb675635c53b0299469906856aa063ee1fc353b285898003f571ee6d2db
   FFMPEG_VERSION: n8.1.4-42-g989534991c-20261217
 
