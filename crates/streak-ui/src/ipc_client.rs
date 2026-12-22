@@ -2,17 +2,26 @@
 
 use std::fs::OpenOptions;
 use std::io::{BufReader, Write};
+use std::os::windows::fs::OpenOptionsExt;
 use std::sync::mpsc;
 use std::time::{Duration, Instant};
 use streak_core::ipc::{Request, Response, pipe_name, read_line_capped};
 
 const TIMEOUT: Duration = Duration::from_secs(1);
+/// Lets the pipe server identify us but not act as us, should someone else have created the pipe name.
+/// `security_qos_flags` adds the required `SECURITY_SQOS_PRESENT` itself.
+const SECURITY_IDENTIFICATION: u32 = 0x0001_0000;
 
 fn exchange(line: &str) -> Result<String, String> {
     let deadline = Instant::now() + TIMEOUT;
     let name = pipe_name();
     let mut pipe = loop {
-        match OpenOptions::new().read(true).write(true).open(&name) {
+        let open = OpenOptions::new()
+            .read(true)
+            .write(true)
+            .security_qos_flags(SECURITY_IDENTIFICATION)
+            .open(&name);
+        match open {
             Ok(f) => break f,
             // ERROR_PIPE_BUSY (231): all server instances are busy, retry briefly.
             Err(e) if e.raw_os_error() == Some(231) && Instant::now() < deadline => {

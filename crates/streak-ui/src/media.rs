@@ -2,7 +2,7 @@
 
 use anyhow::{Context, Result, anyhow};
 use rsmpeg::avcodec::{AVCodec, AVCodecContext};
-use rsmpeg::avformat::AVFormatContextInput;
+use rsmpeg::avformat::{AVFormatContextInput, AVInputFormat};
 use rsmpeg::avutil::AVFrame;
 use rsmpeg::ffi;
 use rsmpeg::swscale::SwsContext;
@@ -17,9 +17,16 @@ pub struct Probe {
     pub fps: f64,
 }
 
-fn open(path: &Path) -> Result<AVFormatContextInput> {
+/// Opens a user clip with the mov/mp4 demuxer only: probing would let a file in the clips folder pick any
+/// demuxer. Every in-process open of a clip goes through here.
+pub(crate) fn open_clip(path: &Path) -> Result<AVFormatContextInput> {
     let c = CString::new(path.to_string_lossy().as_bytes())?;
-    AVFormatContextInput::open(&c).map_err(|e| anyhow!("open {}: {e}", path.display()))
+    let mov = AVInputFormat::find(c"mov").context("mov demuxer missing")?;
+    AVFormatContextInput::builder()
+        .url(&c)
+        .format(&mov)
+        .open()
+        .map_err(|e| anyhow!("open {}: {e}", path.display()))
 }
 
 /// The game track. A KeyFraps layer is a later video stream and must never be picked, which
@@ -33,7 +40,7 @@ fn first_video(ctx: &AVFormatContextInput) -> Result<usize> {
 
 /// Reads container headers only.
 pub fn probe(path: &Path) -> Result<Probe> {
-    let ctx = open(path)?;
+    let ctx = open_clip(path)?;
     let idx = first_video(&ctx)?;
     let s = &ctx.streams()[idx];
     let par = s.codecpar();
@@ -58,7 +65,7 @@ pub fn probe(path: &Path) -> Result<Probe> {
 
 /// Decodes the first frame at/after `at_s` (keyframe-granular) and writes a JPEG of width 320.
 pub fn thumbnail(path: &Path, at_s: f64, out: &Path) -> Result<()> {
-    let mut ctx = open(path)?;
+    let mut ctx = open_clip(path)?;
     let idx = first_video(&ctx)?;
     let dec = AVCodec::find_decoder(ctx.streams()[idx].codecpar().codec_id)
         .context("no video decoder")?;
@@ -138,4 +145,28 @@ pub fn thumbnail(path: &Path, at_s: f64, out: &Path) -> Result<()> {
     std::fs::write(&tmp, bytes)?;
     std::fs::rename(&tmp, out)?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn only_mp4_content_opens() {
+        let dir = std::env::temp_dir().join(format!("streak-open-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Both are named .mp4; only the first one is.
+        for (name, format, ok) in [("real.mp4", "mp4", true), ("mkv.mp4", "matroska", false)] {
+            let file = dir.join(name);
+            let status = crate::ff::command()
+                .args(["-v", "error", "-f", "lavfi", "-i", "color=s=64x64:d=0.2"])
+                .args(["-c:v", "mpeg4", "-f", format])
+                .arg(&file)
+                .status()
+                .unwrap();
+            assert!(status.success(), "{name}");
+            assert_eq!(open_clip(&file).is_ok(), ok, "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
