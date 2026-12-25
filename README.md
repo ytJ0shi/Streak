@@ -41,7 +41,7 @@ The recorder (`streak.exe`) lives in the tray and does only capture, audio and b
 - **Automatic clips from game events** (kill, headshot, multikill, ace, death, Victory Royale) with markers stored as MP4 chapters. CS2 uses Valve's official Game State Integration; Fortnite uses its own match log plus a tiny read of the on-screen elimination counter (only while you're alive in a match).
 - **Library**: thumbnails, hover preview, badges, favourites, live updates, recycle-bin cleanup that keeps favourites.
 - **Editor**: trim, per-track volume, export presets (Discord up to 20 MB, Nitro Basic up to 50 MB, YouTube, Original stream-copy).
-- **KeyFraps overlay layer**: with [KeyFraps](https://github.com/ytJ0shi/KeyFraps-releases) in Streak mode, the key overlay is recorded as its own layer, so you can show, hide, move or resize it after the clip was made.
+- **KeyFraps overlay layer**: with [KeyFraps](https://github.com/ytJ0shi/KeyFraps) in Streak mode, the key overlay is recorded as its own layer, so you can show, hide, move or resize it after the clip was made.
 - **In-app updates**: Streak tells you when a new version is out; one click installs it.
 - **Tray, save sound and toast.** The toast is its own window excluded from capture (`WDA_EXCLUDEFROMCAPTURE`), so it never shows up in your clips.
 - **GPU encoders**: AMD AMF (default on AMD), NVIDIA NVENC, Media Foundation as fallback. HEVC, H.264 and AV1 (where supported).
@@ -174,7 +174,7 @@ Found a bug or have a wish? Fill in the [feedback form](https://forms.gle/7MhNZb
 
 ## Check out KeyFraps
 
-[**KeyFraps**](https://github.com/ytJ0shi/KeyFraps-releases) shows your key presses, CPS and mouse movement as an overlay for your clips. It works on its own and pairs with Streak: turn on Streak mode in KeyFraps, and you can decide in Streak's editor whether the overlay is in the clip.
+[**KeyFraps**](https://github.com/ytJ0shi/KeyFraps) is open source too and shows your key presses, CPS and mouse movement as an overlay for your clips. It works on its own and pairs with Streak: turn on Streak mode in KeyFraps, and you can decide in Streak's editor whether the overlay is in the clip.
 
 ## License
 

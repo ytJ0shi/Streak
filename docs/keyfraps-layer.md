@@ -1,6 +1,6 @@
 # KeyFraps layer
 
-KeyFraps (separate app, https://github.com/ytJ0shi/KeyFraps-releases) has a "Streak mode". While Streak is recording, its overlay is hidden from
+KeyFraps (separate app, https://github.com/ytJ0shi/KeyFraps) has a "Streak mode". While Streak is recording, its overlay is hidden from
 screen capture and Streak stores it as a separate video track, so the clip editor can switch it on or off.
 
 Only rendered overlay pixels cross the process boundary: no key names, key codes or input events, and nothing is logged.
