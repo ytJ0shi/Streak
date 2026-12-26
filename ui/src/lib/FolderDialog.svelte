@@ -100,6 +100,7 @@
   .list button { display: flex; flex: none; align-items: center; gap: 10px; height: 32px; padding: 0 8px; border: 0; border-radius: 8px; background: none; color: var(--t1); font-size: 13px; text-align: left; cursor: default; }
   .list button:hover, .list button:focus-visible { background: var(--s3); }
   .box { display: grid; flex: none; place-items: center; width: 16px; height: 16px; border-radius: 5px; border: 1.5px solid var(--line-hi); }
-  .box.on { border-color: transparent; background: var(--accent-grad); color: var(--accent-ink); }
+  .box.on { background: var(--accent-grad) border-box; background-origin: border-box; background-repeat: no-repeat; border-color: transparent; color: var(--accent-ink); }
+  :global(html[data-theme=frost]) .box.on { background: linear-gradient(#fff,#D5DCEB) border-box; color: #0B0E16; }
   .nm { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 </style>
