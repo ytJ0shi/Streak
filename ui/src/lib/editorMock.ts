@@ -19,7 +19,7 @@ const info = (name: string): EditorInfo => ({
 });
 const LIMIT: Record<string, number> = { discord: 20, discordNitro: 50 };
 const est = (r: ExportReq): ExportEstimate => {
-  const len = r.outS - r.inS;
+  const len = (r.outS - r.inS) / (r.preset === "original" ? 1 : r.speed);
   const mb = r.preset === "youtube" ? len * 1.1 : r.preset === "original" ? len * 2.4 : Math.min(LIMIT[r.preset], len * 0.6);
   return { sizeBytes: Math.round(mb * 1048576), width: r.preset === "discord" ? 1280 : 1920, height: r.preset === "discord" ? 720 : 1080, fps: r.preset === "discord" ? 30 : 60, videoKbps: Math.round((mb * 8192) / len), codec: r.preset === "youtube" ? "H.264" : "HEVC" };
 };

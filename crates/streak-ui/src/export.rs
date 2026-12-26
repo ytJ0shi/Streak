@@ -56,6 +56,12 @@ pub struct ReqTrack {
 #[serde(rename_all = "camelCase")]
 pub struct ExportRequest {
     pub name: String,
+    /// Playback speed of the whole selection (ignored on "Original").
+    #[serde(default = "normal")]
+    pub speed: f64,
+    /// Off: the pitch follows the speed, like tape.
+    #[serde(default = "yes")]
+    pub keep_pitch: bool,
     pub in_s: f64,
     pub out_s: f64,
     pub preset: Preset,
@@ -66,6 +72,10 @@ pub struct ExportRequest {
     /// Replaces the recorded placement.
     #[serde(default)]
     pub overlay_rect: Option<Rect>,
+}
+
+fn normal() -> f64 {
+    1.0
 }
 
 fn yes() -> bool {
@@ -182,8 +192,55 @@ fn even(v: f64) -> u32 {
     ((v.round() as u32) & !1).max(2)
 }
 
+/// A stream copy cannot change the speed.
+fn speed_of(req: &ExportRequest) -> f64 {
+    if req.preset == Preset::Original {
+        1.0
+    } else {
+        req.speed
+    }
+}
+
+/// Length of the exported file; `in_s` and `out_s` are source times.
+fn out_dur(req: &ExportRequest) -> f64 {
+    (req.out_s - req.in_s) / speed_of(req)
+}
+
+/// `atempo` factors multiplying to `speed`; above 2 a single instance skips samples.
+fn atempo_factors(mut speed: f64) -> Vec<f64> {
+    let mut f = Vec::new();
+    while speed > 2.0 {
+        f.push(2.0);
+        speed /= 2.0;
+    }
+    while speed < 0.5 {
+        f.push(0.5);
+        speed /= 0.5;
+    }
+    f.push(speed);
+    f
+}
+
+/// Filters appended to the mixed audio to change its speed; empty at normal speed.
+fn audio_speed(speed: f64, keep_pitch: bool) -> String {
+    if speed == 1.0 {
+        String::new()
+    } else if keep_pitch {
+        // `atempo` keeps the first timestamp as it is, so it is scaled here, like the video.
+        let tempo: String = atempo_factors(speed)
+            .iter()
+            .map(|f| format!(",atempo={f}"))
+            .collect();
+        format!(",asetpts=PTS/{speed}{tempo}")
+    } else {
+        // `asetrate` keeps the sample count of the timestamps, which scales them by itself.
+        let rate = (48_000.0 * speed).round();
+        format!(",aresample=48000,asetrate={rate},aresample=48000")
+    }
+}
+
 fn plan(req: &ExportRequest, src: &Source) -> Plan {
-    let dur = (req.out_s - req.in_s).max(0.1);
+    let dur = out_dur(req).max(0.1);
     let p = &src.probe;
     let (w, h, fps) = (p.width.max(2), p.height.max(2), p.fps);
     match req.preset {
@@ -266,6 +323,9 @@ fn validate(req: &mut ExportRequest, src: &Source) -> Result<(), String> {
     if req.overlay_rect.is_some_and(|r| !r.valid()) {
         return Err("invalid overlay position".into());
     }
+    if !(0.25..=4.0).contains(&req.speed) {
+        return Err("invalid speed".into());
+    }
     Ok(())
 }
 
@@ -274,7 +334,7 @@ fn estimate_for(clips: &Path, req: &ExportRequest) -> Result<ExportEstimate, Str
     let src = source(clips, &req.name)?;
     validate(&mut req, &src)?;
     let pl = plan(&req, &src);
-    let dur = req.out_s - req.in_s;
+    let dur = out_dur(&req);
     let size = match req.preset {
         Preset::Original => src.file_bytes as f64 * dur / src.probe.duration_s.max(0.1),
         Preset::Youtube => (f64::from(pl.video_kbps) + YT_AUDIO_KBPS) * 125.0 * dur,
@@ -296,8 +356,8 @@ fn estimate_for(clips: &Path, req: &ExportRequest) -> Result<ExportEstimate, Str
     })
 }
 
-/// Audio filter graph ending in `[a]`, or `None` for no audio.
-fn audio_graph(tracks: &[ReqTrack], n_audio: usize) -> Option<String> {
+/// Audio filter graph ending in `[a]`, or `None` for no audio. `tail` is applied to the result.
+fn audio_graph(tracks: &[ReqTrack], n_audio: usize, tail: &str) -> Option<String> {
     let get = |i: u32| {
         tracks
             .iter()
@@ -319,7 +379,7 @@ fn audio_graph(tracks: &[ReqTrack], n_audio: usize) -> Option<String> {
     });
     if untouched {
         let (g, m) = get(0);
-        return (!m).then(|| format!("[0:a:0]volume={g:.4}[a]"));
+        return (!m).then(|| format!("[0:a:0]volume={g:.4}{tail}[a]"));
     }
     if others.is_empty() {
         return None;
@@ -330,7 +390,7 @@ fn audio_graph(tracks: &[ReqTrack], n_audio: usize) -> Option<String> {
         .collect();
     let ins: String = others.iter().map(|(i, _)| format!("[v{i}]")).collect();
     parts.push(format!(
-        "{ins}amix=inputs={}:normalize=0:duration=longest,alimiter=limit=0.97[a]",
+        "{ins}amix=inputs={}:normalize=0:duration=longest,alimiter=limit=0.97{tail}[a]",
         others.len()
     ));
     Some(parts.join(";"))
@@ -379,7 +439,8 @@ fn build_args(
     enc: &str,
     hw: bool,
 ) -> Vec<OsString> {
-    let dur = req.out_s - req.in_s;
+    let dur = out_dur(req);
+    let speed = speed_of(req);
     let mut a: Vec<OsString> = ["-v", "error", "-progress", "pipe:1", "-nostats"]
         .map(os)
         .into();
@@ -453,14 +514,21 @@ fn build_args(
     }
     a.extend(["-t".into(), format!("{dur:.3}")].map(os));
     let mut vf = overlay.map_or_else(|| "[0:v:0]".into(), overlay_graph);
+    if speed != 1.0 {
+        // Not PTS-STARTPTS: after the input `-ss`, 0 is `in_s` for every stream, and rebasing the
+        // video alone would move it against the audio.
+        vf += &format!("setpts=PTS/{speed},");
+    }
     if pl.height != src.probe.height {
         vf += &format!("scale={}:{},", pl.width, pl.height);
     }
-    if (pl.fps - src.probe.fps).abs() > 0.01 {
+    // Constant frame rate: slow motion repeats frames, fast drops them.
+    if speed != 1.0 || (pl.fps - src.probe.fps).abs() > 0.01 {
         vf += &format!("fps={},", pl.fps);
     }
     vf += "format=nv12[v]";
-    let audio = audio_graph(&req.tracks, src.n_audio);
+    let tail = audio_speed(speed, req.keep_pitch);
+    let audio = audio_graph(&req.tracks, src.n_audio, &tail);
     let graph = match &audio {
         Some(g) => format!("{vf};{g}"),
         None => vf,
@@ -659,7 +727,7 @@ pub fn run_export(
     let src = source(clips, &req.name)?;
     validate(&mut req, &src)?;
     let pl = plan(&req, &src);
-    let dur = req.out_s - req.in_s;
+    let dur = out_dur(&req);
     let clip = clips.join(&req.name);
     let exports = clips.join("Exports");
     std::fs::create_dir_all(&exports).map_err(|e| e.to_string())?;
@@ -822,7 +890,7 @@ pub fn export_cancel(state: State<'_, Exports>, job_id: String) {
     }
 }
 
-/// `--debug-export <name> <preset> [in out] [muted idx,idx] [gain idx=g,...]` (no Tauri).
+/// `--debug-export <name> <preset> [in out] [muted idx,idx] [gain idx=g,...] [speed]` (no Tauri).
 pub fn debug_cli(args: &[String]) -> i32 {
     let clips = match crate::config_path()
         .and_then(|p| streak_core::config::Config::load_or_create_at(&p).map_err(|e| e.to_string()))
@@ -873,6 +941,8 @@ pub fn debug_cli(args: &[String]) -> i32 {
         tracks,
         overlay: true,
         overlay_rect: None,
+        speed: num(6, 1.0),
+        keep_pitch: true,
     };
     match estimate_for(&clips, &req) {
         Ok(e) => println!("estimate: {e:?}"),
@@ -948,7 +1018,14 @@ mod tests {
             tracks: Vec::new(),
             overlay,
             overlay_rect: None,
+            speed: 1.0,
+            keep_pitch: true,
         }
+    }
+
+    fn at(speed: f64, mut r: ExportRequest) -> ExportRequest {
+        r.speed = speed;
+        r
     }
 
     fn args(r: &ExportRequest, s: &Source, hw: bool) -> Vec<String> {
@@ -1059,7 +1136,174 @@ mod tests {
         assert!(validate(&mut r, &src(true)).is_err());
     }
 
+    fn after<'a>(a: &'a [String], flag: &str) -> &'a str {
+        &a[a.iter().position(|x| x == flag).unwrap() + 1]
+    }
+
+    #[test]
+    fn speed_defaults_to_normal_and_is_validated() {
+        let mut r: ExportRequest =
+            serde_json::from_str(r#"{"name":"a","inS":0,"outS":1,"preset":"youtube","tracks":[]}"#)
+                .unwrap();
+        assert!(r.speed == 1.0 && r.keep_pitch);
+        for ok in [0.25, 1.0, 4.0] {
+            r.speed = ok;
+            assert!(validate(&mut r, &src(false)).is_ok());
+        }
+        for bad in [0.0, -1.0, 0.2, 4.1, f64::NAN, f64::INFINITY] {
+            r.speed = bad;
+            assert_eq!(validate(&mut r, &src(false)), Err("invalid speed".into()));
+        }
+    }
+
+    #[test]
+    fn normal_speed_keeps_the_command() {
+        let mut r = req(Preset::Youtube, false, 1.0, 5.0);
+        let want = "-v error -progress pipe:1 -nostats -ss 1.000 -protocol_whitelist file -f mov \
+                    -i c.mp4 -t 4.000 -filter_complex [0:v:0]format=nv12[v];[0:a:0]volume=1.0000[a] \
+                    -map [v] -map [a] -c:a aac -b:a 192k -ac 2 -c:v h264_mf -b:v 5000k \
+                    -tag:v hvc1 -g 120 -movflags +faststart o.mp4";
+        for keep_pitch in [true, false] {
+            r.keep_pitch = keep_pitch;
+            assert_eq!(
+                args(&r, &src(false), false),
+                want.split_whitespace().collect::<Vec<_>>()
+            );
+        }
+    }
+
+    #[test]
+    fn atempo_factors_stay_in_range() {
+        for speed in [0.25, 0.5, 0.75, 1.0, 1.25, 1.5, 2.0, 3.0, 4.0] {
+            let f = atempo_factors(speed);
+            assert!(f.iter().all(|f| (0.5..=2.0).contains(f)), "{speed}: {f:?}");
+            assert!((f.iter().product::<f64>() - speed).abs() < 1e-9);
+        }
+        assert_eq!(
+            audio_speed(0.25, true),
+            ",asetpts=PTS/0.25,atempo=0.5,atempo=0.5"
+        );
+        assert_eq!(audio_speed(3.0, true), ",asetpts=PTS/3,atempo=2,atempo=1.5");
+    }
+
+    #[test]
+    fn speed_retimes_video_and_audio() {
+        for (speed, len, rate) in [(0.5, "8.000", 24000), (2.0, "2.000", 96000)] {
+            for keep_pitch in [true, false] {
+                let tail = if keep_pitch {
+                    format!(",asetpts=PTS/{speed},atempo={speed}[a]")
+                } else {
+                    format!(",aresample=48000,asetrate={rate},aresample=48000[a]")
+                };
+                let mut r = at(speed, req(Preset::Youtube, false, 1.0, 5.0));
+                r.keep_pitch = keep_pitch;
+                let a = args(&r, &src(false), false);
+                assert_eq!(after(&a, "-t"), len);
+                assert_eq!(
+                    graph(&a),
+                    format!(
+                        "[0:v:0]setpts=PTS/{speed},fps=60,format=nv12[v];[0:a:0]volume=1.0000{tail}"
+                    )
+                );
+
+                // Overlay composited in source time, then retimed, then scaled.
+                let mut r = at(speed, req(Preset::Discord, true, 1.0, 5.0));
+                r.keep_pitch = keep_pitch;
+                r.tracks = vec![ReqTrack {
+                    index: 1,
+                    gain: 0.5,
+                    muted: false,
+                }];
+                let pl = Plan {
+                    width: 854,
+                    height: 480,
+                    fps: 30.0,
+                    video_kbps: 900,
+                    h265: false,
+                    copy: false,
+                };
+                let a: Vec<String> = build_args(
+                    Path::new("c.mp4"),
+                    Path::new("o.mp4"),
+                    &r,
+                    &src(true),
+                    &pl,
+                    900,
+                    "h264_mf",
+                    false,
+                )
+                .into_iter()
+                .map(|a| a.to_string_lossy().into_owned())
+                .collect();
+                assert!(graph(&a).contains(&format!(
+                    "repeatlast=0,setpts=PTS/{speed},scale=854:480,fps=30,format=nv12[v]"
+                )));
+                assert!(graph(&a).contains(&format!("alimiter=limit=0.97{tail}")));
+            }
+        }
+        let mut s = src(false);
+        s.n_audio = 0;
+        let a = args(&at(2.0, req(Preset::Youtube, false, 0.0, 6.0)), &s, false);
+        assert_eq!(graph(&a), "[0:v:0]setpts=PTS/2,fps=60,format=nv12[v]");
+    }
+
+    #[test]
+    fn bitrate_and_size_follow_the_output_length() {
+        let s = src(false);
+        let kbps = |speed, o| plan(&at(speed, req(Preset::Discord, false, 0.0, o)), &s).video_kbps;
+        assert_eq!(kbps(0.5, 3.0), kbps(1.0, 6.0));
+        assert_eq!(kbps(2.0, 6.0), kbps(1.0, 3.0));
+        assert!(kbps(0.5, 6.0) < kbps(1.0, 6.0));
+    }
+
+    #[test]
+    fn original_ignores_speed() {
+        let (s, plain) = (src(true), req(Preset::Original, true, 0.0, 3.0));
+        let fast = at(2.0, plain.clone());
+        assert_eq!(out_dur(&fast), 3.0);
+        assert_eq!(args(&fast, &s, false), args(&plain, &s, false));
+        assert_eq!(
+            format!("{:?}", plan(&fast, &s)),
+            format!("{:?}", plan(&plain, &s))
+        );
+    }
+
     // ---- real export ----
+
+    /// Decoded (video seconds of a 60 fps file, audio seconds, audio frequency in Hz).
+    fn measure(file: &Path) -> (f64, f64, f64) {
+        let f = file.to_string_lossy();
+        let video = ffmpeg(&[
+            "-i",
+            &f,
+            "-map",
+            "0:v:0",
+            "-vf",
+            "scale=2:2,format=gray",
+            "-fps_mode",
+            "passthrough",
+            "-f",
+            "rawvideo",
+            "-",
+        ]);
+        let raw = ffmpeg(&[
+            "-i", &f, "-map", "0:a:0", "-ac", "1", "-ar", "48000", "-f", "s16le", "-",
+        ]);
+        let pcm: Vec<i16> = raw
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .map(|b| i16::from_le_bytes(*b))
+            .collect();
+        // Rising zero crossings, away from the encoder's ramps at both ends.
+        let mid = &pcm[9600..pcm.len() - 9600];
+        let rising = mid.windows(2).filter(|w| w[0] < 0 && w[1] >= 0).count();
+        (
+            video.len() as f64 / 4.0 / 60.0,
+            pcm.len() as f64 / 48_000.0,
+            rising as f64 * 48_000.0 / mid.len() as f64,
+        )
+    }
 
     fn ffmpeg(args: &[&str]) -> Vec<u8> {
         let o = ff::command()
@@ -1332,5 +1576,28 @@ mod tests {
             got.iter().zip(SEMI).all(|(g, w)| (g - w).abs() <= 5),
             "{got:?}"
         );
+
+        // Speed: the 6 s clip with its layer at 2..4 s and a 440 Hz tone.
+        for (speed, keep_pitch, hz) in [
+            (2.0, true, 440.0),
+            (0.5, true, 440.0),
+            (2.0, false, 880.0),
+            (0.5, false, 220.0),
+            (4.0, true, 440.0),
+            (0.25, true, 440.0),
+        ] {
+            let mut r = at(speed, req(Preset::Youtube, true, 0.0, 6.0));
+            r.name = late.into();
+            r.keep_pitch = keep_pitch;
+            let f = run_export(&dir, &r, &Job::default(), |_, _| {}).unwrap().0;
+            let (video, audio, freq) = measure(&f);
+            println!("speed {speed} keep {keep_pitch}: video {video} audio {audio} {freq} Hz");
+            let want = 6.0 / speed;
+            assert!((video - want).abs() <= 0.1 && (audio - want).abs() <= 0.1);
+            assert!((freq - hz).abs() <= hz * 0.03);
+            for (t, on) in [(1.9, false), (2.1, true), (3.9, true), (4.1, false)] {
+                check(&f, t / speed, PTS, on);
+            }
+        }
     }
 }
