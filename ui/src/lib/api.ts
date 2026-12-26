@@ -80,6 +80,7 @@ export type Rect = { x: number; y: number; w: number; h: number };
 export type Preset = "discord" | "discordNitro" | "youtube" | "original";
 export type ExportReq = { name: string; inS: number; outS: number; preset: Preset; tracks: { index: number; gain: number; muted: boolean }[];
   overlay: boolean; overlayRect?: Rect;
+  speed: number; keepPitch: boolean;
 };
 export type ExportEstimate = { sizeBytes: number; width: number; height: number; fps: number; videoKbps: number; codec: string };
 export type ExportEvent =

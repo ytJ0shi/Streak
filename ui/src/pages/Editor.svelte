@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { onMount, onDestroy } from "svelte";
+  import { onMount, onDestroy, untrack } from "svelte";
   import Icon from "../lib/Icon.svelte";
   import Toggle from "../lib/Toggle.svelte";
   import OverlayLayer from "../lib/OverlayLayer.svelte";
@@ -20,6 +20,8 @@
   ];
   const AUDIO_OFFSET = 0.03; // output latency compensation: audio is scheduled this far ahead of the video clock
   const RESYNC = 0.04;
+  const RESEEK = 0.09; // media elements are re-seeked only when clearly off
+  const SPEEDS = [0.25, 0.5, 0.75, 1, 1.25, 1.5, 2, 3, 4];
   // svelte-ignore state_referenced_locally -- parent re-mounts this page per clip via {#key}
   const KEY = `editor:${name}`;
 
@@ -32,6 +34,8 @@
   let cur = $state(0);
   let playing = $state(false);
   let loop = $state(false);
+  let speed = $state(1);
+  let keepPitch = $state(true);
   let preset = $state<Preset>("discord");
   let video = $state<HTMLVideoElement | null>(null);
   let tlW = $state(0);
@@ -55,6 +59,10 @@
   let gainNodes: GainNode[] = [];
   let sources: AudioBufferSourceNode[] = [];
   let startCtx = 0, startPos = 0;
+  // With "Keep pitch" at another speed, a media element per lane replaces the buffer sources
+  // (those cannot keep the pitch). Created on first use, feeding the same gain nodes.
+  let elements: HTMLAudioElement[] = [];
+  let rate = 1, stretched = false; // of what is playing now, so a speed change cannot skew the clock
   let raf = 0;
   let watchdog: ReturnType<typeof setInterval> | undefined;
   let destroyed = false;
@@ -70,24 +78,65 @@
   function stopSources() {
     for (const s of sources) { try { s.stop(); } catch { /* not started */ } s.disconnect(); }
     sources = [];
+    for (const el of elements) el?.pause();
+  }
+  function element(i: number) {
+    if (!elements[i]) {
+      const el = new Audio();
+      el.crossOrigin = "anonymous";
+      el.preservesPitch = true;
+      el.preload = "auto";
+      el.src = fileUrl(info!.tracks.find((t) => t.index === lanes[i].index)!.filePath);
+      ctx!.createMediaElementSource(el).connect(gainNodes[i]);
+      elements[i] = el;
+    }
+    return elements[i];
   }
   function startSources(pos: number) {
     if (!ctx) return;
     stopSources();
-    const lead = 0.02;
+    rate = speed;
+    stretched = keepPitch && rate !== 1;
+    if (stretched) {
+      const t = pos + AUDIO_OFFSET * rate;
+      lanes.forEach((l, i) => {
+        if (!l.ok) return;
+        const el = element(i);
+        if (t >= el.duration) return; // play() would start over
+        el.defaultPlaybackRate = el.playbackRate = rate;
+        el.currentTime = t;
+        el.play().catch(() => {});
+      });
+      return;
+    }
+    const lead = 0.02; // lead and AUDIO_OFFSET are wall-clock time
     startCtx = ctx.currentTime + lead;
-    startPos = pos + lead + AUDIO_OFFSET;
-    sources = [];
+    startPos = pos + (lead + AUDIO_OFFSET) * rate;
     buffers.forEach((b, i) => {
       if (!b || startPos >= b.duration) return;
       const s = ctx!.createBufferSource();
       s.buffer = b;
+      s.playbackRate.value = rate;
       s.connect(gainNodes[i]);
       s.start(startCtx, startPos);
       sources.push(s);
     });
   }
-  const audioPos = () => startPos + (ctx!.currentTime - startCtx);
+  const audioPos = () => startPos + (ctx!.currentTime - startCtx) * rate;
+  function syncElements() {
+    const t = video!.currentTime + AUDIO_OFFSET * rate;
+    for (const el of elements) {
+      if (!el || el.seeking || el.readyState < 3 || el.ended) continue;
+      const drift = (el.currentTime - t) / rate; // wall-clock seconds
+      if (Math.abs(drift) > RESEEK) el.currentTime = t;
+      else {
+        // Small offsets are corrected by running slightly faster or slower.
+        const r = Math.abs(drift) > 0.01 ? rate * (1 - drift) : rate;
+        if (el.playbackRate !== r) el.playbackRate = r;
+      }
+      if (el.paused && t < el.duration) el.play().catch(() => {});
+    }
+  }
 
   function tick() {
     if (!video || !playing) return;
@@ -107,7 +156,8 @@
     clearInterval(watchdog);
     watchdog = setInterval(() => {
       if (!video || !ctx || video.seeking || video.readyState < 3) return;
-      if (Math.abs(audioPos() - (video.currentTime + AUDIO_OFFSET)) > RESYNC) startSources(video.currentTime);
+      if (stretched) syncElements();
+      else if (Math.abs(audioPos() - (video.currentTime + AUDIO_OFFSET * rate)) > RESYNC * rate) startSources(video.currentTime);
     }, 40);
   }
   function pause() {
@@ -150,6 +200,8 @@
           inS = Math.max(0, Math.min(s.inS ?? 0, dur)); outS = Math.max(inS + 0.1, Math.min(s.outS ?? dur, dur));
           if (PRESETS.some((p) => p.id === s.preset)) preset = s.preset;
           loop = !!s.loop;
+          if (SPEEDS.includes(s.speed)) speed = s.speed;
+          keepPitch = s.keepPitch !== false;
           overlayOn = s.overlay ?? true;
           overlaySize = Math.max(50, Math.min(s.overlaySize ?? 100, 200));
           for (const l of lanes) { const t = s.tracks?.[l.index]; if (t) { l.gain = t.gain ?? 100; l.muted = !!t.muted; l.solo = !!t.solo; } }
@@ -175,10 +227,32 @@
 
   $effect(() => {
     if (!loaded) return;
-    const s = { inS, outS, preset, loop, overlay: overlayOn, overlaySize, tracks: Object.fromEntries(lanes.map((l) => [l.index, { gain: l.gain, muted: l.muted, solo: l.solo }])) };
+    const s = { inS, outS, preset, loop, speed, keepPitch, overlay: overlayOn, overlaySize, tracks: Object.fromEntries(lanes.map((l) => [l.index, { gain: l.gain, muted: l.muted, solo: l.solo }])) };
     try { localStorage.setItem(KEY, JSON.stringify(s)); } catch { /* quota */ }
   });
   $effect(() => { if (video && info) video.src = fileUrl(info.videoUrlPath); });
+  $effect(() => {
+    const r = speed;
+    keepPitch;
+    if (!video) return;
+    video.defaultPlaybackRate = video.playbackRate = r; // loading a source resets playbackRate
+    untrack(() => { if (playing) startSources(video!.currentTime); });
+  });
+
+  // Alt+click or double-click puts a slider back to its default.
+  const RESET_TIP = "Alt+click or double-click to reset";
+  function resettable(node: HTMLInputElement, reset: () => void) {
+    const down = (e: MouseEvent) => {
+      if (!e.altKey || e.button !== 0 || node.disabled) return;
+      e.preventDefault(); // no jump to the clicked position, no drag
+      node.focus();
+      reset();
+    };
+    const twice = () => { if (!node.disabled) reset(); };
+    node.addEventListener("mousedown", down);
+    node.addEventListener("dblclick", twice);
+    return { destroy() { node.removeEventListener("mousedown", down); node.removeEventListener("dblclick", twice); } };
+  }
 
   // ---- keyboard ----
   function onkey(e: KeyboardEvent) {
@@ -261,7 +335,7 @@
   function req(): ExportReq {
     const anySolo = lanes.some((l) => l.solo);
     return {
-      name, inS, outS, preset,
+      name, inS, outS, preset, speed, keepPitch,
       overlay: overlayOn,
       overlayRect: overlaySize !== 100 ? (overlayRect ?? undefined) : undefined,
       tracks: lanes.map((l) => ({ index: l.index, gain: l.gain / 100, muted: anySolo ? !l.solo : l.muted })),
@@ -270,7 +344,7 @@
   let estSeq = 0, estTimer: ReturnType<typeof setTimeout> | undefined;
   $effect(() => {
     if (!loaded) return;
-    inS; outS; preset;
+    inS; outS; preset; speed;
     clearTimeout(estTimer);
     const my = ++estSeq;
     estTimer = setTimeout(async () => {
@@ -311,6 +385,7 @@
     clearTimeout(estTimer);
     unExport?.();
     stopSources();
+    for (const el of elements) if (el) { el.removeAttribute("src"); el.load(); }
     if (video) { video.pause(); video.removeAttribute("src"); video.load(); }
     ctx?.close().catch(() => {});
   });
@@ -351,8 +426,17 @@
           <button class="ibtn" title="Next frame (.)" aria-label="Next frame" onclick={() => step(1)}><Icon n="skip-f" size={16} /></button>
           <div class="num tm"><b>{fmt(cur)}</b> <span class="sub">/ {fmt(dur)}</span></div>
           <button class="chip {loop ? 'on' : ''}" title="Loop selection" onclick={() => (loop = !loop)}><Icon n="loop" size={14} />Loop</button>
-          <div style="flex:1"></div>
-          <span class="sub hint">Space play · ,/. frame · ←/→ 5 s · I/O trim</span>
+          <div class="row spd">
+            <span class="sub">Speed</span>
+            <input class="rng sm" type="range" min="0" max={SPEEDS.length - 1} step="1" aria-label="Speed" aria-valuetext="{speed}×" title={RESET_TIP}
+              value={SPEEDS.indexOf(speed)} oninput={(e) => (speed = SPEEDS[+e.currentTarget.value])} use:resettable={() => (speed = 1)}
+              style="--v:{(SPEEDS.indexOf(speed) / (SPEEDS.length - 1)) * 100}%" />
+            <span class="num sub sv">{speed}×</span>
+            {#if speed !== 1}
+              <button class="chip {keepPitch ? 'on' : ''}" aria-pressed={keepPitch} title="Voices and sounds keep their normal pitch. Off: slower sounds deeper, faster sounds higher." onclick={() => (keepPitch = !keepPitch)}>Keep pitch</button>
+            {/if}
+          </div>
+          <span class="sub hint" title="Space play · ,/. frame · ←/→ 5 s · I/O trim">Space play · ,/. frame · ←/→ 5 s · I/O trim</span>
         </div>
 
         <div class="glass md tlbox">
@@ -361,7 +445,7 @@
             {#each lanes as l (l.index)}
               <div class="lane">
                 <span class="ln" title={l.ok ? l.title : "Track could not be decoded"}><Icon n={l.icon} size={15} /><span>{l.title}</span>{#if !l.ok}<Icon n="alert" size={13} />{/if}</span>
-                <input class="rng sm" type="range" min="0" max="200" step="1" aria-label="{l.title} volume" bind:value={l.gain} style="--v:{l.gain / 2}%" />
+                <input class="rng sm" type="range" min="0" max="200" step="1" aria-label="{l.title} volume" title={RESET_TIP} use:resettable={() => (l.gain = 100)} bind:value={l.gain} style="--v:{l.gain / 2}%" />
                 <span class="num gv">{l.gain}</span>
                 <button class="ms {l.muted ? 'on m' : ''}" title="Mute" onclick={() => (l.muted = !l.muted)}>M</button>
                 <button class="ms {l.solo ? 'on s' : ''}" title="Solo" onclick={() => (l.solo = !l.solo)}>S</button>
@@ -393,7 +477,7 @@
 
       <aside class="glass md exp">
         <div class="h2">Export</div>
-        <div class="sub" style="margin:2px 0 10px">Selection {fmt(inS)} → {fmt(outS)} ({(outS - inS).toFixed(1)} s)</div>
+        <div class="sub" style="margin:2px 0 10px">Selection {fmt(inS)} → {fmt(outS)} ({(outS - inS).toFixed(1)} s{#if speed !== 1 && preset !== "original"}&nbsp;→ {((outS - inS) / speed).toFixed(1)} s at {speed}×{/if})</div>
         {#if info.overlay}
           <div class="ovl">
             <div class="row" style="gap:8px"><span style="flex:1">KeyFraps overlay</span><Toggle bind:checked={overlayOn} label="KeyFraps overlay" disabled={phase === "running"} /></div>
@@ -403,7 +487,7 @@
             {#if overlayOn}
               <div class="row" style="gap:8px">
                 <span class="sub">Size</span>
-                <input class="rng sm" type="range" min="50" max="200" step="5" aria-label="Overlay size" bind:value={overlaySize} disabled={phase === "running"} style="flex:1;--v:{(overlaySize - 50) / 1.5}%" />
+                <input class="rng sm" type="range" min="50" max="200" step="5" aria-label="Overlay size" title={RESET_TIP} use:resettable={() => (overlaySize = 100)} bind:value={overlaySize} disabled={phase === "running"} style="flex:1;--v:{(overlaySize - 50) / 1.5}%" />
                 <span class="num sub">{overlaySize}%</span>
               </div>
             {/if}
@@ -429,6 +513,7 @@
           {/if}
         </div>
         {#if preset === "original"}
+          {#if speed !== 1}<div class="note"><Icon n="info" size={14} /><span>Original keeps normal speed. Use another preset to export at {speed}×.</span></div>{/if}
           <div class="note"><Icon n="info" size={14} /><span>Audio tracks are kept separate; gain, mute and solo are not applied.</span></div>
           {#if info.overlay}<div class="note"><Icon n="info" size={14} /><span>Original keeps the overlay as a separate track. Use another preset to burn it in.</span></div>{/if}
         {:else}
@@ -469,10 +554,13 @@
   .bigplay { position: absolute; inset: 0; margin: auto; width: 64px; height: 64px; border-radius: 50%; border: 1px solid rgba(255,255,255,.4); background: rgba(10,12,18,.55); color: #fff; display: grid; place-items: center; cursor: default; }
   .bigplay { opacity: 0; pointer-events: none; transition: opacity .35s ease-out; }
   .bigplay.show { opacity: 1; transition: none; }
-  .transport { gap: 8px; padding: 8px 12px; flex: none; }
+  .transport { flex-wrap: wrap; gap: 8px; padding: 8px 12px; flex: none; }
+  .spd { gap: 7px; }
+  .spd input { width: 90px; }
+  .sv { min-width: 34px; }
   .playbtn { width: 40px; height: 40px; padding: 0; border-radius: 50%; display: grid; place-items: center; }
   .tm { font-size: 14px; min-width: 130px; margin-left: 4px; }
-  .hint { font-size: 11px; }
+  .hint { flex: 1 1 0; min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; text-align: right; font-size: 11px; }
   .tlbox { display: grid; grid-template-columns: 290px minmax(0, 1fr); gap: 14px; padding: 12px 14px; flex: none; }
   .lcol, .rcol { display: flex; flex-direction: column; gap: 6px; }
   .tlh { height: 44px; display: flex; flex-direction: column; justify-content: center; }
