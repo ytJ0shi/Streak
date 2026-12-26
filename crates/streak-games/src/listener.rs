@@ -63,12 +63,13 @@ impl Cs2Integration {
                     if p.pointer("/auth/token").and_then(Value::as_str) != Some(token.as_str()) {
                         continue;
                     }
-                    for kind in tracker.feed(&p) {
+                    for (kind, weapon) in tracker.feed(&p) {
                         sink(GameEvent {
                             game: "CS2",
                             kind,
                             ts_us,
                             detail: None,
+                            weapon,
                         });
                     }
                 }

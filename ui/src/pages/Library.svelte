@@ -1,9 +1,12 @@
 <script lang="ts">
-  import { onMount } from "svelte";
+  import { onMount, tick, untrack } from "svelte";
   import { listen } from "@tauri-apps/api/event";
   import Icon from "../lib/Icon.svelte";
   import ClipCard from "../lib/ClipCard.svelte";
-  import { listClips, setFavorite, deleteClip, revealClip, openClipsFolder, storageUsage, type Clip, type StorageUsage } from "../lib/api";
+  import FolderBar from "../lib/FolderBar.svelte";
+  import FolderDialog, { type FolderDialogState } from "../lib/FolderDialog.svelte";
+  import { weaponFolders } from "../lib/weapons";
+  import { listClips, setFavorite, deleteClip, revealClip, openClipsFolder, storageUsage, listFolders, setInFolder, type Clip, type Folder, type StorageUsage } from "../lib/api";
 
   let { onsettings, onedit }: { onsettings: () => void; onedit: (name: string) => void } = $props();
 
@@ -17,6 +20,11 @@
   let q = $state("");
   let limit = $state(60);
   let menu = $state<{ x: number; y: number; clip: Clip } | null>(null);
+  let folders = $state<Folder[]>([]);
+  let view = $state(""); // "" = all clips, "f:<folder name>" or "w:<weapon id>"
+  let folderMenu = $state<{ x: number; y: number; name: string } | null>(null);
+  let dlg = $state<FolderDialogState | null>(null);
+  let focusBack: HTMLElement | null = null;
   let confirm = $state<Clip[]>([]);
   let sel = $state(new Set<string>());
   let selectMode = $state(false);
@@ -36,25 +44,60 @@
   }
   const clearSel = () => { sel = new Set(); selectMode = false; anchor = ""; };
   const selClips = () => clips.filter((c) => sel.has(c.name));
-  const askDelete = (c: Clip) => (confirm = sel.has(c.name) && sel.size > 1 ? selClips() : [c]);
+  // A clip that is part of a multi-selection acts for the whole selection.
+  const targets = (c: Clip) => (sel.has(c.name) && sel.size > 1 ? selClips() : [c]);
+  const askDelete = (c: Clip) => (confirm = targets(c));
+  function openDialog(d: FolderDialogState) {
+    focusBack = document.activeElement as HTMLElement | null;
+    error = "";
+    dlg = d;
+  }
+  function closeDialog() {
+    dlg = null;
+    tick().then(() => focusBack?.focus());
+  }
+  async function runFolders(op: () => Promise<Folder[]>, then?: (list: Folder[]) => void) {
+    try {
+      folders = await op();
+      then?.(folders); // same tick as the new list, so a renamed view does not count as vanished
+      error = "";
+      return folders;
+    } catch (e) { error = String(e); return null; }
+  }
+  const removeFromView = (list: Clip[]) => runFolders(() => setInFolder(view.slice(2), list.map((c) => c.name), false));
   async function favSel() {
     const list = selClips();
     const on = !list.every((c) => c.favorite);
     for (const c of list) if (c.favorite !== on) { c.favorite = on; try { await setFavorite(c.name, on); } catch (e) { c.favorite = !on; error = String(e); } }
   }
   function onkey(e: KeyboardEvent) {
+    if (dlg || confirm.length) {
+      if (e.key === "Escape") { if (dlg) closeDialog(); confirm = []; }
+      return;
+    }
+    if (e.key === "Escape" && (menu || folderMenu)) { menu = folderMenu = null; return; }
     const t = e.target as HTMLElement | null;
     if (t && (t.tagName === "INPUT" || t.tagName === "TEXTAREA")) return;
-    if (confirm.length) return;
     if (e.key === "Escape" && selecting) { clearSel(); }
     else if (e.key === "Delete" && sel.size) { e.preventDefault(); confirm = selClips(); }
     else if ((e.key === "a" || e.key === "A") && e.ctrlKey && selecting) { e.preventDefault(); sel = new Set(shown.map((c) => c.name)); }
   }
 
   const games = $derived(["All", ...Array.from(new Set(clips.map((c) => c.game))).sort()]);
+  const weapons = $derived(weaponFolders(clips));
+  const folder = $derived(view.startsWith("f:") ? folders.find((f) => f.name === view.slice(2)) : undefined);
+  const folderChips = $derived.by(() => {
+    const have = new Set(clips.map((c) => c.name));
+    return folders.map((f) => ({ name: f.name, count: f.clips.filter((n) => have.has(n)).length }));
+  });
+  const inView = $derived.by(() => {
+    if (folder) { const names = new Set(folder.clips); return clips.filter((c) => names.has(c.name)); }
+    if (view.startsWith("w:")) { const id = view.slice(2); return clips.filter((c) => c.markers.some((m) => m.weapon === id)); }
+    return clips;
+  });
   const shown = $derived.by(() => {
     const s = q.trim().toLowerCase();
-    return clips.filter((c) =>
+    return inView.filter((c) =>
       (game === "All" || c.game === game) &&
       (!favOnly || c.favorite) &&
       (!evOnly || c.markers.length > 0) &&
@@ -66,6 +109,7 @@
     try {
       clips = await listClips();
       usage = await storageUsage();
+      folders = await listFolders();
       error = "";
     } catch (e) { error = String(e); }
     loaded = true;
@@ -76,12 +120,25 @@
     const un = listen("clips-changed", () => { if (document.hidden) pending = true; else refresh(); });
     const vis = () => { if (!document.hidden && pending) { pending = false; refresh(); } };
     document.addEventListener("visibilitychange", vis);
-    const close = () => (menu = null);
+    const close = () => (menu = folderMenu = null);
     window.addEventListener("click", close);
     window.addEventListener("blur", close);
     return () => { un.then((f) => f()); document.removeEventListener("visibilitychange", vis); window.removeEventListener("click", close); window.removeEventListener("blur", close); };
   });
-  $effect(() => { game; favOnly; evOnly; q; limit = 60; });
+  $effect(() => { game; favOnly; evOnly; q; view; limit = 60; });
+  // The selected folder or weapon may vanish (deleted, or its last clip is gone).
+  $effect(() => {
+    if ((view.startsWith("f:") && !folder) || (view.startsWith("w:") && !weapons.some((w) => w.id === view.slice(2)))) view = "";
+  });
+  // Never keep clips selected that the view no longer shows, so bulk actions cannot hit them.
+  $effect(() => {
+    view; inView;
+    untrack(() => {
+      const names = new Set(shown.map((c) => c.name));
+      const kept = [...sel].filter((n) => names.has(n));
+      if (kept.length < sel.size) sel = new Set(kept);
+    });
+  });
 
   let sentinel = $state<HTMLElement | null>(null);
   $effect(() => {
@@ -114,7 +171,7 @@
 </script>
 
 <svelte:window onkeydown={onkey} />
-<div class="col" style="flex:1;min-height:0;gap:12px">
+<div class="col" style="flex:1;min-height:0;gap:12px" inert={!!dlg || confirm.length > 0}>
   <div class="row" style="gap:10px;flex-wrap:wrap;padding:0 4px">
     <div class="field" style="width:240px"><Icon n="search" size={16} /><input placeholder="Search clips" bind:value={q} /></div>
     <div class="row" style="gap:6px;flex-wrap:wrap">
@@ -127,12 +184,19 @@
     <button class="btn sm ghost" onclick={() => openClipsFolder()}><Icon n="folder" size={14} />Open folder</button>
   </div>
 
+  {#if clips.length}
+    <FolderBar bind:view folders={folderChips} {weapons} onnew={() => openDialog({ type: "new" })}
+      onfoldermenu={(e: MouseEvent, name: string) => { e.preventDefault(); e.stopPropagation(); menu = null; folderMenu = { x: Math.min(e.clientX, innerWidth - 200), y: Math.min(e.clientY, innerHeight - 100), name }; }} />
+  {/if}
+
   {#if selecting}
-    <div class="glass md row" style="gap:10px;padding:8px 14px">
+    <div class="glass md row" style="gap:10px;padding:8px 14px;flex-wrap:wrap">
       <b>{sel.size} selected</b>
       <button class="btn sm ghost" onclick={() => (sel = sel.size === shown.length ? new Set() : new Set(shown.map((c) => c.name)))}>{sel.size === shown.length && shown.length ? "Select none" : "Select all"}</button>
       <div style="flex:1"></div>
       <button class="btn sm" disabled={!sel.size} onclick={favSel}><Icon n="star" size={14} />Favorite</button>
+      <button class="btn sm" disabled={!sel.size} onclick={() => openDialog({ type: "add", names: selClips().map((c) => c.name) })}><Icon n="folder" size={14} />Add to folder</button>
+      {#if folder}<button class="btn sm" disabled={!sel.size} onclick={() => removeFromView(selClips())}><Icon n="minus" size={14} />Remove from folder</button>{/if}
       <button class="btn sm danger" disabled={!sel.size} onclick={() => (confirm = selClips())}><Icon n="trash" size={14} />Delete</button>
       <button class="btn sm ghost" onclick={clearSel}>Done</button>
     </div>
@@ -152,7 +216,7 @@
   {:else}
     <div class="page" style="padding-top:4px">
       {#if shown.length === 0 && loaded}
-        <div class="sub" style="padding:40px;text-align:center">No clips match the filters.</div>
+        <div class="sub" style="padding:40px;text-align:center">{folder && !inView.length ? "This folder is empty. Right-click a clip in All clips and choose Add to folder." : "No clips match the filters."}</div>
       {:else}
         <div class="cgrid">
           {#each visible as c (c.name)}
@@ -160,7 +224,7 @@
               onopen={() => onedit(c.name)}
               ontoggle={() => toggleFav(c)}
               ondelete={() => askDelete(c)}
-              oncontext={(e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); menu = { x: Math.min(e.clientX, innerWidth - 200), y: Math.min(e.clientY, innerHeight - 170), clip: c }; }} />
+              oncontext={(e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); folderMenu = null; menu = { x: Math.min(e.clientX, innerWidth - 200), y: Math.min(e.clientY, innerHeight - 240), clip: c }; }} />
           {/each}
         </div>
         {#if shown.length > limit}<div bind:this={sentinel} style="height:20px"></div>{/if}
@@ -191,15 +255,30 @@
     <button onclick={() => onedit(m.clip.name)}><Icon n="trim" size={15} />Open in editor</button>
     <button onclick={() => revealClip(m.clip.name)}><Icon n="folder" size={15} />Show in folder</button>
     <button onclick={() => toggleFav(m.clip)}><Icon n="star" size={15} />{m.clip.favorite ? "Remove favorite" : "Favorite"}</button>
+    <button onclick={() => openDialog({ type: "add", names: targets(m.clip).map((c) => c.name) })}><Icon n="plus" size={15} />Add to folder</button>
+    {#if folder}<button onclick={() => removeFromView(targets(m.clip))}><Icon n="minus" size={15} />Remove from folder</button>{/if}
     <div class="sep"></div>
     <button class="del" onclick={() => askDelete(m.clip)}><Icon n="trash" size={15} />Delete</button>
   </div>
 {/if}
 
+{#if folderMenu}
+  {@const m = folderMenu}
+  <div class="ctx glass strong" style="left:{m.x}px;top:{m.y}px" role="menu" tabindex="-1">
+    <button onclick={() => openDialog({ type: "rename", folder: m.name })}><Icon n="folder" size={15} />Rename folder</button>
+    <button class="del" onclick={() => openDialog({ type: "delete", folder: m.name })}><Icon n="trash" size={15} />Delete folder</button>
+  </div>
+{/if}
+
+{#if dlg}
+  <FolderDialog {dlg} {folders} {error} run={runFolders} onclose={closeDialog}
+    onrenamed={(from: string, to: string) => { if (view === `f:${from}`) view = `f:${to}`; }} />
+{/if}
+
 {#if confirm.length}
   {@const c = confirm}
-  <div class="scrim" role="presentation" onclick={() => (confirm = [])} onkeydown={(e) => e.key === "Escape" && (confirm = [])}>
-    <div class="glass strong dlg" role="dialog" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={(e) => e.stopPropagation()}>
+  <div class="scrim" role="presentation" onclick={() => (confirm = [])}>
+    <div class="glass strong dlg" role="dialog" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={() => {}}>
       <h2 class="h2">Delete {c.length > 1 ? `${c.length} clips` : "this clip"}?</h2>
       <div class="sub" style="margin:6px 0 16px;word-break:break-all">{c.length > 1 ? `${c.length} clips move` : `${c[0].name} moves`} to the Recycle Bin.</div>
       <div class="row" style="gap:8px;justify-content:flex-end">

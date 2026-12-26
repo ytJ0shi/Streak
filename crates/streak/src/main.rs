@@ -214,10 +214,14 @@ fn sidecar_json(game: &str, start_us: i64, dur_s: f64, markers: &[Marker]) -> St
     let items: Vec<String> = markers
         .iter()
         .map(|m| {
-            let extra = match m.kind {
+            let mut extra = match m.kind {
                 EventKind::Multikill(n) => format!(",\"count\":{n}"),
                 _ => String::new(),
             };
+            // Weapon ids are validated to [a-z0-9_], so no escaping is needed.
+            if let Some(w) = &m.weapon {
+                extra += &format!(",\"weapon\":\"{w}\"");
+            }
             format!(
                 "{{\"kind\":{}{extra},\"t\":{:.2}}}",
                 marker_json(m.kind),
@@ -432,11 +436,16 @@ fn start_cs2(
     }
 }
 
-/// Debug: `STREAK_DEBUG_FAKE_EVENTS="kill@12,headshot@14"` -> (seconds after start, kind).
-fn parse_fake_events(s: &str) -> Vec<(Duration, EventKind)> {
+/// Debug: `STREAK_DEBUG_FAKE_EVENTS="kill:ak47@12,headshot@14"` ->
+/// (seconds after start, kind, optional weapon).
+fn parse_fake_events(s: &str) -> Vec<(Duration, EventKind, Option<String>)> {
     s.split(',')
         .filter_map(|item| {
             let (k, t) = item.trim().split_once('@')?;
+            let (k, weapon) = match k.split_once(':') {
+                Some((k, w)) => (k, streak_games::weapon_id(w)),
+                None => (k, None),
+            };
             let kind = match k {
                 "kill" => EventKind::Kill,
                 "headshot" => EventKind::Headshot,
@@ -445,7 +454,7 @@ fn parse_fake_events(s: &str) -> Vec<(Duration, EventKind)> {
                 "victory" => EventKind::Victory,
                 _ => EventKind::Multikill(k.strip_prefix("multikill")?.parse().ok()?),
             };
-            Some((Duration::from_secs_f64(t.parse().ok()?), kind))
+            Some((Duration::from_secs_f64(t.parse().ok()?), kind, weapon))
         })
         .collect()
 }
@@ -1006,18 +1015,15 @@ fn main() -> Result<()> {
             }
         }
         while let Ok(e) = game_rx.try_recv() {
-            policy.on_event(e.game, e.kind, e.ts_us);
+            policy.on_event(e.game, e.kind, e.ts_us, e.weapon);
         }
         while fake_events
             .get(fake_next)
-            .is_some_and(|(t, _)| fake_start.elapsed() >= *t)
+            .is_some_and(|(t, ..)| fake_start.elapsed() >= *t)
         {
-            tracing::info!("debug fake event {:?}", fake_events[fake_next].1);
-            policy.on_event(
-                games_rt::CS2,
-                fake_events[fake_next].1,
-                streak_games::now_us(),
-            );
+            let (_, kind, weapon) = &fake_events[fake_next];
+            tracing::info!("debug fake event {kind:?} {weapon:?}");
+            policy.on_event(games_rt::CS2, *kind, streak_games::now_us(), weapon.clone());
             fake_next += 1;
         }
         fortnite.sync_gate();
@@ -1604,5 +1610,30 @@ mod tests {
         let c = diff_config(&a, &b);
         assert!(c.buffer_len && c.policy_cs2 && c.policy_fortnite && c.capture && c.audio);
         assert!(!c.hotkey && !c.worker && !c.cs2_enabled && !c.fortnite_enabled && !c.fortnite_hud);
+    }
+
+    #[test]
+    fn sidecar_weapon_only_when_known() {
+        let marker = |weapon: Option<&str>| Marker {
+            kind: EventKind::Kill,
+            ts_us: 1_000_000,
+            weapon: weapon.map(Into::into),
+        };
+        let json = sidecar_json("CS2", 0, 2.0, &[marker(Some("ak47")), marker(None)]);
+        assert!(json.contains(
+            r#""markers":[{"kind":"kill","weapon":"ak47","t":1.00},{"kind":"kill","t":1.00}]"#
+        ));
+    }
+
+    #[test]
+    fn fake_events_with_and_without_weapon() {
+        let secs = Duration::from_secs;
+        assert_eq!(
+            parse_fake_events("kill:ak47@12,headshot@14"),
+            [
+                (secs(12), EventKind::Kill, Some("ak47".to_string())),
+                (secs(14), EventKind::Headshot, None),
+            ]
+        );
     }
 }
