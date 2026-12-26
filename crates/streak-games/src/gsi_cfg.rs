@@ -121,7 +121,9 @@ fn cfg_value(text: &str, key: &str) -> Option<String> {
 
 /// Random-enough token to tell our payloads from other consumers' on localhost.
 pub fn gen_token() -> String {
-    use windows::Win32::Security::Cryptography::{BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom};
+    use windows::Win32::Security::Cryptography::{
+        BCRYPT_USE_SYSTEM_PREFERRED_RNG, BCryptGenRandom,
+    };
     let mut b = [0u8; 16];
     // SAFETY: b is a valid writable buffer; a null algorithm handle with the system RNG flag is documented.
     let st = unsafe { BCryptGenRandom(None, &mut b, BCRYPT_USE_SYSTEM_PREFERRED_RNG) };
@@ -160,7 +162,7 @@ fn cfvalue_port(text: &str) -> Option<u16> {
 
 fn render(port: u16, token: &str) -> String {
     format!(
-        "\"Streak Game State Integration\"\n{{\n\t\"uri\"\t\"http://127.0.0.1:{port}\"\n\t\"timeout\"\t\"5.0\"\n\t\"buffer\"\t\"0.0\"\n\t\"throttle\"\t\"0.0\"\n\t\"heartbeat\"\t\"10.0\"\n\t\"auth\"\n\t{{\n\t\t\"token\"\t\"{token}\"\n\t}}\n\t\"data\"\n\t{{\n\t\t\"provider\"\t\"1\"\n\t\t\"map\"\t\"1\"\n\t\t\"round\"\t\"1\"\n\t\t\"player_id\"\t\"1\"\n\t\t\"player_state\"\t\"1\"\n\t\t\"player_match_stats\"\t\"1\"\n\t}}\n}}\n"
+        "\"Streak Game State Integration\"\n{{\n\t\"uri\"\t\"http://127.0.0.1:{port}\"\n\t\"timeout\"\t\"5.0\"\n\t\"buffer\"\t\"0.0\"\n\t\"throttle\"\t\"0.0\"\n\t\"heartbeat\"\t\"10.0\"\n\t\"auth\"\n\t{{\n\t\t\"token\"\t\"{token}\"\n\t}}\n\t\"data\"\n\t{{\n\t\t\"provider\"\t\"1\"\n\t\t\"map\"\t\"1\"\n\t\t\"round\"\t\"1\"\n\t\t\"player_id\"\t\"1\"\n\t\t\"player_state\"\t\"1\"\n\t\t\"player_match_stats\"\t\"1\"\n\t\t\"player_weapons\"\t\"1\"\n\t}}\n}}\n"
     )
 }
 
@@ -249,6 +251,7 @@ mod tests {
         let text = fs::read_to_string(cfg.join(CFG_NAME)).unwrap();
         assert_eq!(cfvalue_port(&text), Some(38476));
         assert_eq!(cfg_value(&text, "token").as_deref(), Some("tok"));
+        assert_eq!(cfg_value(&text, "player_weapons").as_deref(), Some("1"));
     }
 
     #[test]

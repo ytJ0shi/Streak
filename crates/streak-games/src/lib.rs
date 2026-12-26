@@ -4,6 +4,7 @@ mod fortnite;
 mod gsi_cfg;
 mod listener;
 
+pub use events::weapon_id;
 pub use fortnite::{
     FortniteKillTracker, FortniteLogEvent, FortniteLogParser, FortniteLogTailer, FortnitePhase,
     LogFollower, default_log_path as fortnite_log_path,
@@ -23,6 +24,8 @@ pub struct GameEvent {
     /// QPC microseconds (same clock as `streak_capture::clock::now_us`).
     pub ts_us: i64,
     pub detail: Option<String>,
+    /// Weapon id of a CS2 kill or headshot, e.g. `ak47`.
+    pub weapon: Option<String>,
 }
 
 /// Microseconds on the QPC timeline.

@@ -24,10 +24,10 @@ impl Policies {
         }
     }
 
-    pub fn on_event(&mut self, game: &str, kind: EventKind, ts_us: i64) {
+    pub fn on_event(&mut self, game: &str, kind: EventKind, ts_us: i64, weapon: Option<String>) {
         match game {
-            FORTNITE => self.fortnite.on_event(kind, ts_us),
-            _ => self.cs2.on_event(kind, ts_us),
+            FORTNITE => self.fortnite.on_event(kind, ts_us, weapon),
+            _ => self.cs2.on_event(kind, ts_us, weapon),
         }
     }
 
@@ -96,6 +96,7 @@ impl FortniteCtl {
                         kind,
                         ts_us,
                         detail: None,
+                        weapon: None,
                     });
                 }
             }),
@@ -107,11 +108,7 @@ impl FortniteCtl {
         if self.tailer.is_some() {
             return;
         }
-        let (tracker, dead, won) = (
-            self.tracker.clone(),
-            self.dead.clone(),
-            self.won.clone(),
-        );
+        let (tracker, dead, won) = (self.tracker.clone(), self.dead.clone(), self.won.clone());
         let r = FortniteLogTailer::start(None, move |ev| match ev {
             FortniteLogEvent::MatchStarted | FortniteLogEvent::MatchEnded => {
                 dead.store(false, Ordering::Relaxed);
@@ -125,6 +122,7 @@ impl FortniteCtl {
                     kind: EventKind::Victory,
                     ts_us: streak_games::now_us(),
                     detail: None,
+                    weapon: None,
                 });
             }
             FortniteLogEvent::Died => {
@@ -134,6 +132,7 @@ impl FortniteCtl {
                     kind: EventKind::Death,
                     ts_us: streak_games::now_us(),
                     detail: None,
+                    weapon: None,
                 });
             }
         });

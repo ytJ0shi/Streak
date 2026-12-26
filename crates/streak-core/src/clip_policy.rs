@@ -18,10 +18,12 @@ pub enum EventKind {
 }
 
 /// A recorded event on the QPC timeline.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Marker {
     pub kind: EventKind,
     pub ts_us: i64,
+    /// Weapon id of a kill or headshot, e.g. `ak47`.
+    pub weapon: Option<String>,
 }
 
 /// A finished auto clip request.
@@ -69,7 +71,7 @@ impl ClipPolicy {
         }
     }
 
-    pub fn on_event(&mut self, kind: EventKind, ts_us: i64) {
+    pub fn on_event(&mut self, kind: EventKind, ts_us: i64, weapon: Option<String>) {
         if !self.cfg.enabled {
             return;
         }
@@ -77,8 +79,12 @@ impl ClipPolicy {
         if action == EventAction::Off {
             return;
         }
-        let m = Marker { kind, ts_us };
-        self.markers.push(m);
+        let m = Marker {
+            kind,
+            ts_us,
+            weapon,
+        };
+        self.markers.push(m.clone());
         let cutoff = ts_us - self.retention_us;
         self.markers.retain(|x| x.ts_us >= cutoff);
         if action != EventAction::AutoSave {
@@ -122,7 +128,7 @@ impl ClipPolicy {
         self.markers
             .iter()
             .filter(|m| m.ts_us >= start_us && m.ts_us <= end_us)
-            .copied()
+            .cloned()
             .collect()
     }
 
@@ -145,7 +151,7 @@ mod tests {
     #[test]
     fn single_kill() {
         let mut p = policy();
-        p.on_event(EventKind::Kill, s(100));
+        p.on_event(EventKind::Kill, s(100), None);
         assert!(p.poll(s(104)).is_none());
         let c = p.poll(s(105)).unwrap();
         assert_eq!(c.start_us, s(90));
@@ -157,10 +163,10 @@ mod tests {
     #[test]
     fn three_kills_merge() {
         let mut p = policy();
-        p.on_event(EventKind::Kill, s(100));
-        p.on_event(EventKind::Kill, s(103));
+        p.on_event(EventKind::Kill, s(100), None);
+        p.on_event(EventKind::Kill, s(103), None);
         assert!(p.poll(s(106)).is_none()); // deadline extended to 108
-        p.on_event(EventKind::Kill, s(107));
+        p.on_event(EventKind::Kill, s(107), None);
         assert!(p.poll(s(111)).is_none());
         let c = p.poll(s(112)).unwrap();
         assert_eq!(c.start_us, s(90));
@@ -171,9 +177,9 @@ mod tests {
     #[test]
     fn event_after_deadline_starts_new_clip() {
         let mut p = policy();
-        p.on_event(EventKind::Kill, s(100));
+        p.on_event(EventKind::Kill, s(100), None);
         assert!(p.poll(s(105)).is_some());
-        p.on_event(EventKind::Kill, s(200));
+        p.on_event(EventKind::Kill, s(200), None);
         let c = p.poll(s(205)).unwrap();
         assert_eq!(c.start_us, s(190));
         assert_eq!(c.events.len(), 1);
@@ -187,7 +193,7 @@ mod tests {
             ..Default::default()
         };
         let mut p = ClipPolicy::new(cfg, 120);
-        p.on_event(EventKind::Kill, s(100));
+        p.on_event(EventKind::Kill, s(100), None);
         assert!(p.poll(s(107)).is_none());
         let c = p.poll(s(108)).unwrap();
         assert_eq!(c.end_us, s(102));
@@ -202,8 +208,8 @@ mod tests {
             },
             120,
         );
-        p.on_event(EventKind::Kill, s(100));
-        p.on_event(EventKind::Victory, s(103));
+        p.on_event(EventKind::Kill, s(100), None);
+        p.on_event(EventKind::Victory, s(103), None);
         let c = p.poll(s(108)).unwrap();
         assert_eq!((c.start_us, c.end_us, c.events.len()), (s(90), s(108), 2));
     }
@@ -211,7 +217,7 @@ mod tests {
     #[test]
     fn marker_only_events() {
         let mut p = policy();
-        p.on_event(EventKind::Death, s(50));
+        p.on_event(EventKind::Death, s(50), None);
         assert!(!p.has_pending());
         assert!(p.poll(s(1000)).is_none());
         assert_eq!(p.markers_in(s(0), s(100)).len(), 1);
@@ -224,7 +230,7 @@ mod tests {
             ..Default::default()
         };
         let mut p = ClipPolicy::new(cfg, 120);
-        p.on_event(EventKind::Kill, s(10));
+        p.on_event(EventKind::Kill, s(10), None);
         assert!(p.markers_in(s(0), s(100)).is_empty());
         assert!(!p.has_pending());
     }
@@ -236,22 +242,33 @@ mod tests {
             ..Default::default()
         };
         let mut p = ClipPolicy::new(cfg, 120);
-        p.on_event(EventKind::Ace, s(10));
+        p.on_event(EventKind::Ace, s(10), None);
         assert!(p.markers_in(s(0), s(100)).is_empty());
     }
 
     #[test]
     fn markers_in_range_and_pruning() {
         let mut p = ClipPolicy::new(GameEventsConfig::default(), 60);
-        p.on_event(EventKind::Death, s(10));
-        p.on_event(EventKind::Death, s(50));
+        p.on_event(EventKind::Death, s(10), None);
+        p.on_event(EventKind::Death, s(50), None);
         assert_eq!(p.markers_in(s(0), s(100)).len(), 2);
         assert_eq!(p.markers_in(s(20), s(100)).len(), 1);
-        p.on_event(EventKind::Death, s(100)); // cutoff 40: drops the one at 10
+        p.on_event(EventKind::Death, s(100), None); // cutoff 40: drops the one at 10
         let all = p.markers_in(s(0), s(200));
         assert_eq!(
             all.iter().map(|m| m.ts_us).collect::<Vec<_>>(),
             [s(50), s(100)]
         );
+    }
+
+    #[test]
+    fn different_weapons_in_one_clip_are_kept() {
+        let mut p = policy();
+        p.on_event(EventKind::Kill, s(100), Some("ak47".into()));
+        p.on_event(EventKind::Kill, s(102), Some("deagle".into()));
+        let c = p.poll(s(107)).unwrap();
+        let weapons: Vec<_> = c.events.iter().map(|m| m.weapon.as_deref()).collect();
+        assert_eq!(weapons, [Some("ak47"), Some("deagle")]);
+        assert_eq!(p.markers_in(s(0), s(200)), c.events);
     }
 }
