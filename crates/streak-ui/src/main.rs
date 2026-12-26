@@ -12,10 +12,10 @@ mod update;
 
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
+use std::sync::Mutex;
 use streak_core::config::Config;
 use streak_core::ipc::{Request, Response};
 use tauri::window::{Color, Effect, EffectsBuilder};
-use std::sync::Mutex;
 use tauri::{Emitter, Manager, WebviewWindow};
 
 /// Opens `THIRD_PARTY_NOTICES.txt` from the install directory (fixed name, next to the exe).
@@ -344,6 +344,11 @@ fn main() {
             library::list_clips,
             library::thumbnail,
             library::set_favorite,
+            library::list_folders,
+            library::create_folder,
+            library::rename_folder,
+            library::delete_folder,
+            library::set_in_folder,
             library::delete_clip,
             library::reveal_clip,
             library::open_clips_folder,

@@ -39,7 +39,7 @@ The recorder (`streak.exe`) lives in the tray and does only capture, audio and b
 - **Hotkey save**, no re-encode: buffered packets are remuxed straight into an MP4.
 - **Six audio tracks** per clip (Master mix plus Game, Discord, Music, System and Mic), captured per application via WASAPI process loopback. Mix them any way you like in the editor.
 - **Automatic clips from game events** (kill, headshot, multikill, ace, death, Victory Royale) with markers stored as MP4 chapters. CS2 uses Valve's official Game State Integration; Fortnite uses its own match log plus a tiny read of the on-screen elimination counter (only while you're alive in a match).
-- **Library**: thumbnails, hover preview, badges, favourites, live updates, recycle-bin cleanup that keeps favourites.
+- **Library**: thumbnails, hover preview, badges, favourites, live updates, recycle-bin cleanup that keeps favourites. Sort clips into your own folders (one clip can be in several; the files stay where they are). New CS2 clips are also sorted by the weapons you got kills with.
 - **Editor**: trim, per-track volume, export presets (Discord up to 20 MB, Nitro Basic up to 50 MB, YouTube, Original stream-copy).
 - **KeyFraps overlay layer**: with [KeyFraps](https://github.com/ytJ0shi/KeyFraps) in Streak mode, the key overlay is recorded as its own layer, so you can show, hide, move or resize it after the clip was made.
 - **In-app updates**: Streak tells you when a new version is out; one click installs it.

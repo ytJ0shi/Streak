@@ -43,7 +43,7 @@ export const startRecorder = () => invoke<void>("start_recorder");
 export const getUiSettings = () => invoke<UiSettings>("get_ui_settings");
 export const setUiSettings = (settings: UiSettings) => invoke<UiSettings>("set_ui_settings", { settings });
 
-export type Marker = { kind: string; count: number; t: number };
+export type Marker = { kind: string; count: number; t: number; weapon?: string };
 export type Clip = {
   name: string; path: string; size: number; mtime_ms: number; game: string; auto: boolean;
   duration_s: number; width: number; height: number; fps: number; markers: Marker[]; favorite: boolean;
@@ -60,6 +60,14 @@ export const updateInstall = () => invoke<void>("update_install");
 export const onUpdateProgress = (cb: (percent: number | null) => void) => listen<number | null>("update-progress", (e) => cb(e.payload));
 export const openClipsFolder = () => invoke<void>("open_clips_folder");
 export const storageUsage = () => invoke<StorageUsage>("storage_usage");
+
+// Virtual clip folders; every mutation returns the updated list.
+export type Folder = { name: string; clips: string[] };
+export const listFolders = () => invoke<Folder[]>("list_folders");
+export const createFolder = (name: string) => invoke<Folder[]>("create_folder", { name });
+export const renameFolder = (name: string, newName: string) => invoke<Folder[]>("rename_folder", { name, newName });
+export const deleteFolder = (name: string) => invoke<Folder[]>("delete_folder", { name });
+export const setInFolder = (folder: string, names: string[], add: boolean) => invoke<Folder[]>("set_in_folder", { folder, names, add });
 
 // ---- Editor (M6) ----
 export type EditorTrack = { index: number; title: string; filePath: string; peaks: number[] };
