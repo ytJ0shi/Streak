@@ -187,6 +187,7 @@ pub(crate) fn run(cfg: AudioConfig, shared: Arc<Shared>, stop: Arc<AtomicBool>) 
                 match spawn(
                     SourceKind::Mic {
                         device: cfg.mic_device.clone(),
+                        output: cfg.mic_is_output,
                         channel: cfg.mic_channel,
                         gain_db: cfg.mic_gain_db.clamp(-20.0, 20.0),
                     },
@@ -285,14 +286,28 @@ pub(crate) fn run(cfg: AudioConfig, shared: Arc<Shared>, stop: Arc<AtomicBool>) 
                     mapped_roots.push(root);
                 }
             }
+            let excluded = procs.roots_for(|e| exe_matches(&cfg.system_exclude, e));
             match &sess {
                 Some(s) => {
-                    for pid in plan_system(&procs, s, &mapped_roots, own, MAX_REST_SOURCES) {
+                    for pid in
+                        plan_system(&procs, s, &mapped_roots, &excluded, own, MAX_REST_SOURCES)
+                    {
                         want.insert((Track::System, pid));
                     }
                 }
-                // keep what we have rather than dropping Rest on a transient error
-                None => want.extend(st.live.keys().filter(|k| k.0 == Track::System).copied()),
+                // keep what we have rather than dropping Rest on a transient error, minus anything
+                // that would now include an excluded app
+                None => want.extend(
+                    st.live
+                        .keys()
+                        .filter(|k| k.0 == Track::System)
+                        .filter(|k| {
+                            !excluded
+                                .iter()
+                                .any(|e| procs.in_tree(*e, k.1) || procs.in_tree(k.1, *e))
+                        })
+                        .copied(),
+                ),
             }
             apply(&mut st, want.clone(), &shared, Some(&procs));
             last_want = want;

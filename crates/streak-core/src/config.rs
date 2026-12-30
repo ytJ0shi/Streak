@@ -128,8 +128,12 @@ pub struct AudioConfig {
     /// Executables mapped to the Music track.
     pub music_apps: Vec<String>,
     pub mic_enabled: bool,
-    /// Friendly name of the capture device; `None` = default capture device.
+    /// Friendly name of the mic device; `None` = default capture device.
     pub mic_device: Option<String>,
+    /// `mic_device` names a playback device, recorded through loopback as the mic.
+    pub mic_is_output: bool,
+    /// Executables whose process trees are kept out of the System track.
+    pub system_exclude: Vec<String>,
     /// Which channel of a stereo capture device carries the mic: "auto" (loudest), "left", "right" or "mix".
     pub mic_channel: MicChannel,
     /// Extra mic gain in dB (clamped to -20..=20).
@@ -148,6 +152,8 @@ impl Default for AudioConfig {
             music_apps: v(&["Spotify.exe", "AppleMusic.exe", "AMPLibraryAgent.exe"]),
             mic_enabled: true,
             mic_device: None,
+            mic_is_output: false,
+            system_exclude: Vec::new(),
             mic_channel: MicChannel::Auto,
             mic_gain_db: 0.0,
             bitrate_kbps: 160,
@@ -167,7 +173,7 @@ impl AudioConfig {
         exe_matches(&self.music_apps, exe)
     }
 
-    /// Clamps the bitrate and trims the device name (empty = default device).
+    /// Clamps the bitrate and trims the device name (empty = default input device, never an output).
     pub fn validate(&mut self) {
         self.bitrate_kbps = self.bitrate_kbps.clamp(
             *AUDIO_BITRATE_RANGE_KBPS.start(),
@@ -178,6 +184,7 @@ impl AudioConfig {
             .take()
             .map(|d| d.trim().to_string())
             .filter(|d| !d.is_empty());
+        self.mic_is_output &= self.mic_device.is_some();
     }
 }
 
@@ -669,12 +676,20 @@ mod tests {
         assert_eq!(cfg.audio.mic_device, None);
         assert!(cfg.audio.mic_enabled);
         assert_eq!(cfg.audio.music_apps, AudioConfig::default().music_apps);
+        // Keys that older configs don't have keep the old behaviour.
+        assert!(!cfg.audio.mic_is_output);
+        assert!(cfg.audio.system_exclude.is_empty());
         let mut a = AudioConfig {
             bitrate_kbps: 1,
             ..AudioConfig::default()
         };
         a.validate();
         assert_eq!(a.bitrate_kbps, 64);
+        // An output needs a name: without one it is the default input again.
+        a.mic_is_output = true;
+        a.mic_device = Some(" ".into());
+        a.validate();
+        assert!(!a.mic_is_output);
     }
 
     #[test]
@@ -682,7 +697,9 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("c.toml");
         let mut cfg = Config::default();
-        cfg.audio.mic_device = Some("Microphone (SSL 2 MKII)".into());
+        cfg.audio.mic_device = Some("CABLE Output (VB-Audio Virtual Cable)".into());
+        cfg.audio.mic_is_output = true;
+        cfg.audio.system_exclude = vec!["mixer.exe".into()];
         cfg.save_to(&path).unwrap();
         assert_eq!(Config::load_or_create_at(&path).unwrap(), cfg);
     }

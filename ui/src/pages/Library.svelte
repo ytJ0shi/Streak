@@ -5,23 +5,18 @@
   import ClipCard from "../lib/ClipCard.svelte";
   import FolderBar from "../lib/FolderBar.svelte";
   import FolderDialog, { type FolderDialogState } from "../lib/FolderDialog.svelte";
+  import FolderExport from "../lib/FolderExport.svelte";
+  import ConfirmDelete from "../lib/ConfirmDelete.svelte";
+  import { lib, forget } from "../lib/libraryStore.svelte";
+  import { trimOf } from "../lib/trim";
   import { weaponFolders } from "../lib/weapons";
-  import { listClips, setFavorite, deleteClip, revealClip, openClipsFolder, storageUsage, listFolders, setInFolder, type Clip, type Folder, type StorageUsage } from "../lib/api";
+  import { listClips, setFavorite, deleteClip, revealClip, openClipsFolder, storageUsage, listFolders, setInFolder, type Clip, type Folder } from "../lib/api";
 
   let { onsettings, onedit }: { onsettings: () => void; onedit: (name: string) => void } = $props();
 
-  let clips = $state<Clip[]>([]);
-  let usage = $state<StorageUsage | null>(null);
-  let loaded = $state(false);
   let error = $state("");
-  let game = $state("All");
-  let favOnly = $state(false);
-  let evOnly = $state(false);
-  let q = $state("");
-  let limit = $state(60);
+  let page = $state<HTMLElement | null>(null);
   let menu = $state<{ x: number; y: number; clip: Clip } | null>(null);
-  let folders = $state<Folder[]>([]);
-  let view = $state(""); // "" = all clips, "f:<folder name>" or "w:<weapon id>"
   let folderMenu = $state<{ x: number; y: number; name: string } | null>(null);
   let dlg = $state<FolderDialogState | null>(null);
   let focusBack: HTMLElement | null = null;
@@ -43,7 +38,7 @@
     sel = n;
   }
   const clearSel = () => { sel = new Set(); selectMode = false; anchor = ""; };
-  const selClips = () => clips.filter((c) => sel.has(c.name));
+  const selClips = () => lib.clips.filter((c) => sel.has(c.name));
   // A clip that is part of a multi-selection acts for the whole selection.
   const targets = (c: Clip) => (sel.has(c.name) && sel.size > 1 ? selClips() : [c]);
   const askDelete = (c: Clip) => (confirm = targets(c));
@@ -58,19 +53,34 @@
   }
   async function runFolders(op: () => Promise<Folder[]>, then?: (list: Folder[]) => void) {
     try {
-      folders = await op();
-      then?.(folders); // same tick as the new list, so a renamed view does not count as vanished
+      lib.folders = await op();
+      then?.(lib.folders); // same tick as the new list, so a renamed view does not count as vanished
       error = "";
-      return folders;
+      return lib.folders;
     } catch (e) { error = String(e); return null; }
   }
-  const removeFromView = (list: Clip[]) => runFolders(() => setInFolder(view.slice(2), list.map((c) => c.name), false));
+  const removeFromView = (list: Clip[]) => runFolders(() => setInFolder(lib.view.slice(2), list.map((c) => c.name), false));
   async function favSel() {
     const list = selClips();
     const on = !list.every((c) => c.favorite);
     for (const c of list) if (c.favorite !== on) { c.favorite = on; try { await setFavorite(c.name, on); } catch (e) { c.favorite = !on; error = String(e); } }
   }
+  // All clips of a user folder that exist, in library order, whatever the filters say.
+  function clipsOf(name: string) {
+    const names = new Set(lib.folders.find((f) => f.name === name)?.clips);
+    return lib.clips.filter((c) => names.has(c.name));
+  }
+  function exportFolder(name: string) {
+    menu = folderMenu = null;
+    lib.exporting = { folder: name, clips: clipsOf(name) };
+  }
+  function edit(name: string) {
+    lib.order = shown.map((c) => c.name); // the editor steps through these
+    if (page) lib.scrollTop = page.scrollTop;
+    onedit(name);
+  }
   function onkey(e: KeyboardEvent) {
+    if (lib.exporting) return; // the export dialog handles its own keys
     if (dlg || confirm.length) {
       if (e.key === "Escape") { if (dlg) closeDialog(); confirm = []; }
       return;
@@ -83,39 +93,51 @@
     else if ((e.key === "a" || e.key === "A") && e.ctrlKey && selecting) { e.preventDefault(); sel = new Set(shown.map((c) => c.name)); }
   }
 
-  const games = $derived(["All", ...Array.from(new Set(clips.map((c) => c.game))).sort()]);
-  const weapons = $derived(weaponFolders(clips));
-  const folder = $derived(view.startsWith("f:") ? folders.find((f) => f.name === view.slice(2)) : undefined);
+  const games = $derived(["All", ...Array.from(new Set(lib.clips.map((c) => c.game))).sort()]);
+  const weapons = $derived(weaponFolders(lib.clips));
+  const folder = $derived(lib.view.startsWith("f:") ? lib.folders.find((f) => f.name === lib.view.slice(2)) : undefined);
   const folderChips = $derived.by(() => {
-    const have = new Set(clips.map((c) => c.name));
-    return folders.map((f) => ({ name: f.name, count: f.clips.filter((n) => have.has(n)).length }));
+    const have = new Set(lib.clips.map((c) => c.name));
+    return lib.folders.map((f) => ({ name: f.name, count: f.clips.filter((n) => have.has(n)).length }));
   });
   const inView = $derived.by(() => {
-    if (folder) { const names = new Set(folder.clips); return clips.filter((c) => names.has(c.name)); }
-    if (view.startsWith("w:")) { const id = view.slice(2); return clips.filter((c) => c.markers.some((m) => m.weapon === id)); }
-    return clips;
+    if (folder) return clipsOf(folder.name);
+    if (lib.view.startsWith("w:")) { const id = lib.view.slice(2); return lib.clips.filter((c) => c.markers.some((m) => m.weapon === id)); }
+    return lib.clips;
   });
   const shown = $derived.by(() => {
-    const s = q.trim().toLowerCase();
+    const s = lib.q.trim().toLowerCase();
     return inView.filter((c) =>
-      (game === "All" || c.game === game) &&
-      (!favOnly || c.favorite) &&
-      (!evOnly || c.markers.length > 0) &&
+      (lib.game === "All" || c.game === lib.game) &&
+      (!lib.favOnly || c.favorite) &&
+      (!lib.evOnly || c.markers.length > 0) &&
+      (!lib.rawOnly || !trimOf(c.name, c.duration_s)) &&
       (!s || c.name.toLowerCase().includes(s) || c.game.toLowerCase().includes(s)));
   });
-  const visible = $derived(shown.slice(0, limit));
+  const visible = $derived(shown.slice(0, lib.limit));
 
   async function refresh() {
     try {
-      clips = await listClips();
-      usage = await storageUsage();
-      folders = await listFolders();
+      lib.clips = await listClips();
+      lib.usage = await storageUsage();
+      lib.folders = await listFolders();
       error = "";
     } catch (e) { error = String(e); }
-    loaded = true;
+    lib.loaded = true;
+  }
+  // Back to where the user was, and to the clip they were on last if that is off screen.
+  async function restore() {
+    await tick();
+    if (!page?.isConnected) return; // left again while the lists were loading
+    const i = lib.last ? shown.findIndex((c) => c.name === lib.last) : -1;
+    lib.last = "";
+    if (i >= lib.limit) { lib.limit = Math.ceil((i + 1) / 60) * 60; await tick(); if (!page) return; }
+    page.scrollTop = lib.scrollTop;
+    if (i >= 0) page.querySelectorAll(".clip")[i]?.scrollIntoView({ block: "nearest" });
   }
   onMount(() => {
-    refresh();
+    // With lists from last time, show them at once and refresh behind them.
+    if (lib.loaded) { restore(); refresh(); } else refresh().then(restore);
     let pending = false;
     const un = listen("clips-changed", () => { if (document.hidden) pending = true; else refresh(); });
     const vis = () => { if (!document.hidden && pending) { pending = false; refresh(); } };
@@ -125,14 +147,24 @@
     window.addEventListener("blur", close);
     return () => { un.then((f) => f()); document.removeEventListener("visibilitychange", vis); window.removeEventListener("click", close); window.removeEventListener("blur", close); };
   });
-  $effect(() => { game; favOnly; evOnly; q; view; limit = 60; });
+  // A changed filter starts at the top; coming back with the same ones does not.
+  $effect(() => {
+    const key = JSON.stringify([lib.game, lib.favOnly, lib.evOnly, lib.rawOnly, lib.q, lib.view]);
+    untrack(() => {
+      if (key === lib.filterKey) return;
+      lib.filterKey = key;
+      lib.limit = 60;
+      lib.scrollTop = 0;
+      if (page) page.scrollTop = 0;
+    });
+  });
   // The selected folder or weapon may vanish (deleted, or its last clip is gone).
   $effect(() => {
-    if ((view.startsWith("f:") && !folder) || (view.startsWith("w:") && !weapons.some((w) => w.id === view.slice(2)))) view = "";
+    if ((lib.view.startsWith("f:") && !folder) || (lib.view.startsWith("w:") && !weapons.some((w) => w.id === lib.view.slice(2)))) lib.view = "";
   });
   // Never keep clips selected that the view no longer shows, so bulk actions cannot hit them.
   $effect(() => {
-    view; inView;
+    lib.view; inView;
     untrack(() => {
       const names = new Set(shown.map((c) => c.name));
       const kept = [...sel].filter((n) => names.has(n));
@@ -143,7 +175,7 @@
   let sentinel = $state<HTMLElement | null>(null);
   $effect(() => {
     if (!sentinel) return;
-    const io = new IntersectionObserver((e) => { if (e[0].isIntersecting) limit += 60; }, { rootMargin: "400px" });
+    const io = new IntersectionObserver((e) => { if (e[0].isIntersecting) lib.limit += 60; }, { rootMargin: "400px" });
     io.observe(sentinel);
     return () => io.disconnect();
   });
@@ -155,15 +187,16 @@
   async function doDelete() {
     const list = confirm; confirm = [];
     for (const c of list) {
-      try { await deleteClip(c.name); clips = clips.filter((x) => x.name !== c.name); sel.delete(c.name); } catch (e) { error = String(e); }
+      try { await deleteClip(c.name); forget(c.name); sel.delete(c.name); } catch (e) { error = String(e); }
     }
     sel = new Set(sel);
     if (!sel.size) selectMode = false;
-    try { usage = await storageUsage(); } catch { /* ignore */ }
+    try { lib.usage = await storageUsage(); } catch { /* ignore */ }
   }
   const gb = (b: number) => (b / 1073741824).toFixed(b >= 10737418240 ? 0 : 1);
   const size = (b: number) => (b < 1073741824 ? `${Math.round(b / 1048576)} MB` : `${gb(b)} GB`);
   const pct = $derived.by(() => {
+    const usage = lib.usage;
     if (!usage) return 0;
     const cap = usage.cleanup_enabled ? usage.cleanup_max_gb * 1073741824 : usage.used_bytes + usage.free_bytes;
     return cap > 0 ? Math.min(100, (usage.used_bytes / cap) * 100) : 0;
@@ -171,22 +204,23 @@
 </script>
 
 <svelte:window onkeydown={onkey} />
-<div class="col" style="flex:1;min-height:0;gap:12px" inert={!!dlg || confirm.length > 0}>
+<div class="col" style="flex:1;min-height:0;gap:12px" inert={!!dlg || confirm.length > 0 || !!lib.exporting}>
   <div class="row" style="gap:10px;flex-wrap:wrap;padding:0 4px">
-    <div class="field" style="width:240px"><Icon n="search" size={16} /><input placeholder="Search clips" bind:value={q} /></div>
+    <div class="field" style="width:240px"><Icon n="search" size={16} /><input placeholder="Search clips" bind:value={lib.q} /></div>
     <div class="row" style="gap:6px;flex-wrap:wrap">
-      {#each games as g}<button class="chip {game === g ? 'on' : ''}" onclick={() => (game = g)}>{g}</button>{/each}
+      {#each games as g}<button class="chip {lib.game === g ? 'on' : ''}" onclick={() => (lib.game = g)}>{g}</button>{/each}
     </div>
     <div style="flex:1"></div>
     <button class="chip {selecting ? 'on' : ''}" onclick={() => (selecting ? clearSel() : (selectMode = true))}><Icon n="check" size={14} />Select</button>
-    <button class="chip {evOnly ? 'on' : ''}" onclick={() => (evOnly = !evOnly)}><Icon n="kill" size={14} />Has events</button>
-    <button class="chip {favOnly ? 'on' : ''}" onclick={() => (favOnly = !favOnly)}><Icon n="star" size={14} />Favorites</button>
+    <button class="chip {lib.evOnly ? 'on' : ''}" onclick={() => (lib.evOnly = !lib.evOnly)}><Icon n="kill" size={14} />Has events</button>
+    <button class="chip {lib.favOnly ? 'on' : ''}" onclick={() => (lib.favOnly = !lib.favOnly)}><Icon n="star" size={14} />Favorites</button>
+    <button class="chip {lib.rawOnly ? 'on' : ''}" title="Only clips you have not trimmed in the editor" onclick={() => (lib.rawOnly = !lib.rawOnly)}><Icon n="trim" size={14} />Not edited</button>
     <button class="btn sm ghost" onclick={() => openClipsFolder()}><Icon n="folder" size={14} />Open folder</button>
   </div>
 
-  {#if clips.length}
-    <FolderBar bind:view folders={folderChips} {weapons} onnew={() => openDialog({ type: "new" })}
-      onfoldermenu={(e: MouseEvent, name: string) => { e.preventDefault(); e.stopPropagation(); menu = null; folderMenu = { x: Math.min(e.clientX, innerWidth - 200), y: Math.min(e.clientY, innerHeight - 100), name }; }} />
+  {#if lib.clips.length}
+    <FolderBar bind:view={lib.view} folders={folderChips} {weapons} onnew={() => openDialog({ type: "new" })} onexport={exportFolder}
+      onfoldermenu={(e: MouseEvent, name: string) => { e.preventDefault(); e.stopPropagation(); menu = null; folderMenu = { x: Math.min(e.clientX, innerWidth - 200), y: Math.min(e.clientY, innerHeight - 140), name }; }} />
   {/if}
 
   {#if selecting}
@@ -204,7 +238,7 @@
 
   {#if error}<div class="note warn"><span>{error}</span></div>{/if}
 
-  {#if loaded && clips.length === 0}
+  {#if lib.loaded && lib.clips.length === 0}
     <div class="glass md" style="flex:1;display:grid;place-items:center;text-align:center;padding:24px">
       <div>
         <div style="width:56px;height:56px;margin:0 auto 12px;border-radius:16px;display:grid;place-items:center;background:var(--s2);border:1px solid var(--line-2)"><Icon n="save" size={26} /></div>
@@ -214,25 +248,26 @@
       </div>
     </div>
   {:else}
-    <div class="page" style="padding-top:4px">
-      {#if shown.length === 0 && loaded}
+    <div class="page" style="padding-top:4px" bind:this={page} onscroll={(e) => (lib.scrollTop = e.currentTarget.scrollTop)}>
+      {#if shown.length === 0 && lib.loaded}
         <div class="sub" style="padding:40px;text-align:center">{folder && !inView.length ? "This folder is empty. Right-click a clip in All clips and choose Add to folder." : "No clips match the filters."}</div>
       {:else}
         <div class="cgrid">
           {#each visible as c (c.name)}
             <ClipCard {c} {selecting} selected={sel.has(c.name)} onclick={(e: MouseEvent) => clickCard(e, c)}
-              onopen={() => onedit(c.name)}
+              onopen={() => edit(c.name)}
               ontoggle={() => toggleFav(c)}
               ondelete={() => askDelete(c)}
               oncontext={(e: MouseEvent) => { e.preventDefault(); e.stopPropagation(); folderMenu = null; menu = { x: Math.min(e.clientX, innerWidth - 200), y: Math.min(e.clientY, innerHeight - 240), clip: c }; }} />
           {/each}
         </div>
-        {#if shown.length > limit}<div bind:this={sentinel} style="height:20px"></div>{/if}
+        {#if shown.length > lib.limit}<div bind:this={sentinel} style="height:20px"></div>{/if}
       {/if}
     </div>
   {/if}
 
-  {#if usage}
+  {#if lib.usage}
+    {@const usage = lib.usage}
     <div class="glass md row" style="gap:16px;padding:10px 16px">
       <Icon n="hdd" size={18} />
       <div style="flex:1;min-width:0">
@@ -252,7 +287,7 @@
 {#if menu}
   {@const m = menu}
   <div class="ctx glass strong" style="left:{m.x}px;top:{m.y}px" role="menu" tabindex="-1">
-    <button onclick={() => onedit(m.clip.name)}><Icon n="trim" size={15} />Open in editor</button>
+    <button onclick={() => edit(m.clip.name)}><Icon n="trim" size={15} />Open in editor</button>
     <button onclick={() => revealClip(m.clip.name)}><Icon n="folder" size={15} />Show in folder</button>
     <button onclick={() => toggleFav(m.clip)}><Icon n="star" size={15} />{m.clip.favorite ? "Remove favorite" : "Favorite"}</button>
     <button onclick={() => openDialog({ type: "add", names: targets(m.clip).map((c) => c.name) })}><Icon n="plus" size={15} />Add to folder</button>
@@ -265,29 +300,23 @@
 {#if folderMenu}
   {@const m = folderMenu}
   <div class="ctx glass strong" style="left:{m.x}px;top:{m.y}px" role="menu" tabindex="-1">
+    <button disabled={!folderChips.find((f) => f.name === m.name)?.count} onclick={() => exportFolder(m.name)}><Icon n="export" size={15} />Export folder</button>
     <button onclick={() => openDialog({ type: "rename", folder: m.name })}><Icon n="folder" size={15} />Rename folder</button>
     <button class="del" onclick={() => openDialog({ type: "delete", folder: m.name })}><Icon n="trash" size={15} />Delete folder</button>
   </div>
 {/if}
 
 {#if dlg}
-  <FolderDialog {dlg} {folders} {error} run={runFolders} onclose={closeDialog}
-    onrenamed={(from: string, to: string) => { if (view === `f:${from}`) view = `f:${to}`; }} />
+  <FolderDialog {dlg} folders={lib.folders} {error} run={runFolders} onclose={closeDialog}
+    onrenamed={(from: string, to: string) => { if (lib.view === `f:${from}`) lib.view = `f:${to}`; }} />
 {/if}
 
 {#if confirm.length}
-  {@const c = confirm}
-  <div class="scrim" role="presentation" onclick={() => (confirm = [])}>
-    <div class="glass strong dlg" role="dialog" tabindex="-1" onclick={(e) => e.stopPropagation()} onkeydown={() => {}}>
-      <h2 class="h2">Delete {c.length > 1 ? `${c.length} clips` : "this clip"}?</h2>
-      <div class="sub" style="margin:6px 0 16px;word-break:break-all">{c.length > 1 ? `${c.length} clips move` : `${c[0].name} moves`} to the Recycle Bin.</div>
-      <div class="row" style="gap:8px;justify-content:flex-end">
-        <button class="btn" onclick={() => (confirm = [])}>Cancel</button>
-        <!-- svelte-ignore a11y_autofocus -->
-        <button class="btn danger" autofocus onclick={doDelete}><Icon n="trash" size={15} />Delete</button>
-      </div>
-    </div>
-  </div>
+  <ConfirmDelete names={confirm.map((c) => c.name)} oncancel={() => (confirm = [])} onconfirm={doDelete} />
+{/if}
+
+{#if lib.exporting}
+  <FolderExport folder={lib.exporting.folder} clips={lib.exporting.clips} onclose={() => (lib.exporting = null)} />
 {/if}
 
 <style>
@@ -297,6 +326,4 @@
   .ctx button:hover:not(:disabled) { background: var(--s3); }
   .ctx button:disabled { opacity: 0.4; }
   .ctx .del { color: var(--danger); }
-  .scrim { position: fixed; inset: 0; z-index: 60; display: grid; place-items: center; background: rgba(5, 6, 12, 0.55); }
-  .dlg { width: 360px; padding: 18px 20px; border-radius: 16px; }
 </style>

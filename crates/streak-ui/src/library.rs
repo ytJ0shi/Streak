@@ -24,20 +24,20 @@ struct Cached {
 
 #[derive(Deserialize, Default)]
 #[serde(default)]
-struct Sidecar {
-    game: Option<String>,
-    markers: Vec<RawMarker>,
+pub(crate) struct Sidecar {
+    pub(crate) game: Option<String>,
+    pub(crate) markers: Vec<RawMarker>,
 }
 
 #[derive(Deserialize)]
-struct RawMarker {
-    kind: String,
+pub(crate) struct RawMarker {
+    pub(crate) kind: String,
     #[serde(default)]
-    count: Option<u32>,
+    pub(crate) count: Option<u32>,
     #[serde(default)]
-    t: f64,
+    pub(crate) t: f64,
     #[serde(default)]
-    weapon: Option<String>,
+    pub(crate) weapon: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -128,7 +128,7 @@ pub(crate) fn mtime_ms(m: &std::fs::Metadata) -> u64 {
 }
 
 /// `Streak_<tag>_<YYYY-MM-DD_HH-MM-SS>[_auto].mp4` -> (tag, auto).
-fn parse_name(name: &str) -> (String, bool) {
+pub(crate) fn parse_name(name: &str) -> (String, bool) {
     let stem = name.strip_suffix(".mp4").unwrap_or(name);
     let stem = stem.strip_prefix("Streak_").unwrap_or(stem);
     let (stem, auto) = match stem.strip_suffix("_auto") {
@@ -143,11 +143,16 @@ fn parse_name(name: &str) -> (String, bool) {
     (tag.replace('_', " "), auto)
 }
 
-pub(crate) fn sidecar_markers(clip: &Path) -> Vec<crate::editor::EditorMarker> {
+/// The `<clip>.json` next to a clip; empty if missing or damaged.
+pub(crate) fn sidecar(clip: &Path) -> Sidecar {
     std::fs::read_to_string(clip.with_extension("json"))
         .ok()
-        .and_then(|s| serde_json::from_str::<Sidecar>(&s).ok())
+        .and_then(|s| serde_json::from_str(&s).ok())
         .unwrap_or_default()
+}
+
+pub(crate) fn sidecar_markers(clip: &Path) -> Vec<crate::editor::EditorMarker> {
+    sidecar(clip)
         .markers
         .into_iter()
         .map(|m| crate::editor::EditorMarker {

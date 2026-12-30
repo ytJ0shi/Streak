@@ -10,10 +10,18 @@
   import { loadConfig, refreshStatus } from "./lib/state.svelte";
   import { getUiSettings, takePendingOpen, onOpenClip, type Effect } from "./lib/api";
   import { applyTheme } from "./lib/theme";
+  import { lib } from "./lib/libraryStore.svelte";
   import { upd, checkForUpdate } from "./lib/update.svelte";
+  import WhatsNew from "./lib/WhatsNew.svelte";
+  import { whatsNew } from "./lib/releaseNotes.svelte";
 
   let route = $state<"library" | "settings" | "editor">("library");
   let editing = $state("");
+  let waiting = $state(""); // clip opened from the toast while the folder export dialog is up
+  $effect(() => {
+    if (lib.exporting || !waiting) return;
+    lib.order = []; editing = waiting; waiting = ""; route = "editor";
+  });
   let section = $state("capture");
   let fx = $state<Effect>("none");
   const SECTIONS: [string, string, string][] = [
@@ -32,8 +40,8 @@
     }).catch(() => {});
     const mockClip = import.meta.env.DEV && !("__TAURI_INTERNALS__" in window) ? new URLSearchParams(location.search).get("editor") : null;
     if (mockClip) { editing = mockClip; route = "editor"; } // dev-only: open the editor against lib/editorMock.ts
-    const openClip = (n: string) => { editing = n; route = "editor"; };
-    takePendingOpen().then((n) => { if (n) openClip(n); }).catch(() => {});
+    const openClip = (n: string) => { if (lib.exporting) { waiting = n; return; } lib.order = []; editing = n; route = "editor"; }; // previous/next go through all clips
+    takePendingOpen().then((n) => { if (n) openClip(n); }).catch(() => {}).finally(() => (whatsNew.ready = true));
     const unlisten = onOpenClip((n) => { openClip(n); takePendingOpen().catch(() => {}); });
     loadConfig();
     refreshStatus();
@@ -53,6 +61,7 @@
 <div class="win fx-{fx}" style="width:100vw;height:100vh">
   <div class="mica"></div>
   <TitleBar />
+  <WhatsNew home={route === "library"} />
   <div class="layout">
     <aside class="glass side">
       <button class="nav {route === 'library' || route === 'editor' ? 'on' : ''}" onclick={() => (route = "library")} style="border:0;background:none;font:inherit"><Icon n="library" /><span>Library</span></button>
@@ -72,7 +81,7 @@
     <main class="col" style="flex:1;gap:12px;padding-top:2px;min-height:0">
       {#if route !== "editor"}<StatusStrip />{/if}
       {#if route === "library"}<Library onsettings={() => { section = "replay"; route = "settings"; }} onedit={(n: string) => { editing = n; route = "editor"; }} />
-      {:else if route === "editor"}{#key editing}<Editor name={editing} onback={() => (route = "library")} />{/key}
+      {:else if route === "editor"}{#key editing}<Editor name={editing} onback={() => (route = "library")} onopen={(n: string) => (editing = n)} />{/key}
       {:else}<Settings {section} bind:fx />{/if}
     </main>
   </div>

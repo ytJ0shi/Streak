@@ -4,8 +4,9 @@
 //! * Game/Discord/Music: WASAPI process loopback (INCLUDE tree) of the root processes of the configured
 //!   executables, re-resolved every ~2 s; several roots per track are summed.
 //! * System ("Rest"): one INCLUDE capture per top-most audio-session process not covered by a mapped
-//!   track, driven by session notifications plus a cheap periodic rescan.
-//! * Mic: default or named capture device, mono and centred (L = R): the active channel (`mic_channel`), else the average, times `mic_gain_db`.
+//!   track, driven by session notifications plus a cheap periodic rescan. Apps in `system_exclude`
+//!   (and any process above them) are left out.
+//! * Mic: default or named capture device, or a named playback device through loopback; mono and centred (L = R): the active channel (`mic_channel`), else the average, times `mic_gain_db`.
 //! * Master: sum of all five with a soft limiter above 0.9.
 //!
 //! Every track is gap-free: silence fills gaps, and per-source drift is held within a few ms by

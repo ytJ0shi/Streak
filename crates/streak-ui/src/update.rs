@@ -13,6 +13,7 @@ const CHECK_TIMEOUT: Duration = Duration::from_secs(20);
 const DOWNLOAD_TIMEOUT: Duration = Duration::from_secs(600);
 /// Longer than the recorder waits for a clip to finish writing before it exits.
 const QUIT_TIMEOUT: Duration = Duration::from_secs(90);
+const MAX_NOTES: usize = 16 * 1024;
 
 /// Update found by the last check.
 #[derive(Default)]
@@ -32,22 +33,41 @@ async fn find<R: Runtime>(app: &AppHandle<R>) -> tauri_plugin_updater::Result<Op
     Ok(update)
 }
 
+/// What the UI shows about an update.
+#[derive(Debug, PartialEq, serde::Serialize)]
+pub struct Info {
+    version: String,
+    /// The manifest is not signed (only the installer is): untrusted plain text.
+    notes: Option<String>,
+}
+
+fn info(update: &Update) -> Info {
+    let notes = update.body.as_deref().map(str::trim).and_then(|n| {
+        let end = n.floor_char_boundary(MAX_NOTES);
+        (end > 0).then(|| n[..end].to_owned())
+    });
+    Info {
+        version: update.version.clone(),
+        notes,
+    }
+}
+
 /// Returns the newer version, or `None` when up to date.
 #[tauri::command]
 pub async fn update_check(
     app: AppHandle,
     pending: State<'_, Pending>,
-) -> Result<Option<String>, String> {
+) -> Result<Option<Info>, String> {
     let update = find(&app).await.map_err(|e| {
         tracing::warn!("update check failed: {e}");
         format!("Could not check for updates: {e}")
     })?;
-    let version = update.as_ref().map(|u| u.version.clone());
-    if let Some(v) = &version {
-        tracing::info!("update available: {v}");
+    let found = update.as_ref().map(info);
+    if let Some(f) = &found {
+        tracing::info!("update available: {}", f.version);
     }
     *pending.0.lock().unwrap_or_else(|e| e.into_inner()) = update;
-    Ok(version)
+    Ok(found)
 }
 
 /// Downloads and verifies the update, stops the recorder and starts the installer. Does not return on

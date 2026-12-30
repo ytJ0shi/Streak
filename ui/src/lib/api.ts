@@ -7,7 +7,7 @@ export type Config = {
   codec: "Hevc" | "H264" | "Av1"; encoder?: "auto" | "amf" | "nvenc" | "mf"; quality: "Tiny" | "Low" | "Medium" | "High" | "Max" | "Custom";
   custom_bitrate_kbps: number; monitor: number; capture_cursor: boolean; hotkey_save: string;
   clips_dir: string | null; ram_limit_mb: number; min_free_ram_mb: number;
-  audio: { game_apps: string[]; discord_apps: string[]; music_apps: string[]; mic_enabled: boolean; mic_device: string | null; bitrate_kbps: number; mic_channel?: "auto" | "left" | "right" | "mix"; mic_gain_db?: number };
+  audio: { game_apps: string[]; discord_apps: string[]; music_apps: string[]; mic_enabled: boolean; mic_device: string | null; mic_is_output?: boolean; system_exclude?: string[]; bitrate_kbps: number; mic_channel?: "auto" | "left" | "right" | "mix"; mic_gain_db?: number };
   general: { autostart: boolean; save_sound: boolean; toast: boolean; auto_clip_sound?: boolean; auto_clip_toast?: boolean };
   storage: { buffer_dir: string | null; cleanup_enabled: boolean; cleanup_max_gb: number };
   games: {
@@ -39,6 +39,8 @@ export const estimate = (config: Config, nativeW: number, nativeH: number) =>
 export const listMonitors = () => invoke<Monitor[]>("list_monitors");
 export const monitorThumbnail = (index: number) => invoke<string>("monitor_thumbnail", { index });
 export const listRunningApps = () => invoke<string[]>("list_running_apps");
+export type AudioDevices = { inputs: { name: string }[]; outputs: { name: string }[]; defaultInput: string | null };
+export const listAudioDevices = () => invoke<AudioDevices>("list_audio_devices");
 export const startRecorder = () => invoke<void>("start_recorder");
 export const getUiSettings = () => invoke<UiSettings>("get_ui_settings");
 export const setUiSettings = (settings: UiSettings) => invoke<UiSettings>("set_ui_settings", { settings });
@@ -55,7 +57,9 @@ export const setFavorite = (name: string, favorite: boolean) => invoke<void>("se
 export const deleteClip = (name: string) => invoke<void>("delete_clip", { name });
 export const revealClip = (name: string) => invoke<void>("reveal_clip", { name });
 export const openLicenses = () => invoke<void>("open_licenses");
-export const updateCheck = () => invoke<string | null>("update_check");
+/** `notes` come from the unsigned manifest: show them as plain text only. */
+export type UpdateInfo = { version: string; notes: string | null };
+export const updateCheck = () => invoke<UpdateInfo | null>("update_check");
 export const updateInstall = () => invoke<void>("update_install");
 export const onUpdateProgress = (cb: (percent: number | null) => void) => listen<number | null>("update-progress", (e) => cb(e.payload));
 export const openClipsFolder = () => invoke<void>("open_clips_folder");
@@ -122,3 +126,19 @@ export const onOpenClip = (cb: (name: string) => void) => listen<string>("open-c
 export type Cs2CfgStatus = { cs2Found: boolean; cfgPath: string | null; installed: boolean; cs2Running: boolean };
 export const cs2CfgStatus = () => invoke<Cs2CfgStatus>("cs2_cfg_status");
 export const cs2InstallCfg = () => invoke<Cs2CfgStatus>("cs2_install_cfg");
+
+// ---- Folder export ----
+export type FolderClipReq = { name: string; inS?: number; outS?: number; overlay?: boolean; overlaySize?: number };
+export type FolderExportReq = { folder: string; clips: FolderClipReq[]; preset: Preset; markers: boolean };
+export type FolderExportEvent =
+  /** `index` is 1-based, `progress` 0..1 over the whole folder. */
+  | { jobId: string; type: "progress"; index: number; total: number; name: string; progress: number; etaS: number }
+  | { jobId: string; type: "done"; path: string; exported: number; failed: { name: string; message: string }[]; cancelled: boolean };
+/** Resolves to the job id; cancel with `exportCancel`. */
+export const folderExportStart = (req: FolderExportReq) => call<string>("folder_export_start", req);
+/** Subscribe to folder-export; returns an unsubscribe function. */
+export function onFolderExport(cb: (e: FolderExportEvent) => void): () => void {
+  if (!inTauri && import.meta.env.DEV) return () => {};
+  const sub = listen<FolderExportEvent>("folder-export", (e) => cb(e.payload));
+  return () => void sub.then((f) => f());
+}

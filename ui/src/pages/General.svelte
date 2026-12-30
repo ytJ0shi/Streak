@@ -6,6 +6,7 @@
   import { st } from "../lib/state.svelte";
   import { setUiSettings, getUiSettings, openLicenses, type Effect, type Theme } from "../lib/api";
   import { applyTheme } from "../lib/theme";
+  import { hoverWholeClip, setHoverWholeClip } from "../lib/trim";
   let { fx = $bindable() }: { fx: Effect } = $props();
   const cfg = $derived(st.cfg!);
   let theme = $state<Theme>((document.documentElement.dataset.theme as Theme) ?? "frost");
@@ -22,6 +23,8 @@
     ["photon", "Photon", "Cyan, violet, magenta", "linear-gradient(100deg,#3DE3FF,#7C6CFF 52%,#FF4FD0)"],
     ["ember", "Ember", "Amber, orange, pink", "linear-gradient(100deg,#FFC24D,#FF7A3D 52%,#FF3D6E)"],
   ];
+  let whole = $state(hoverWholeClip());
+  function setHover(v: boolean) { whole = v; setHoverWholeClip(v); }
   function setLg(on: boolean) { lg = on; localStorage.setItem("lg", on ? "on" : "off"); document.documentElement.classList.toggle("no-lg", !on); }
   const EFFECTS: [Effect, string][] = [["none", "None"], ["mica", "Mica"], ["acrylic", "Acrylic"]];
 </script>
@@ -44,6 +47,7 @@
     {/each}
   </div>
   <div class="row-set"><div class="tx"><b>Window effect</b><span>None draws Streak's own background; Mica and Acrylic use Windows materials</span></div><div class="seg">{#each EFFECTS as [id, label]}<button class:on={fx === id} onclick={() => setEffect(id)}>{label}</button>{/each}</div></div>
+  <div class="row-set"><div class="tx"><b>Hover preview</b><span>What a trimmed clip plays when you point at it in the library</span></div><div class="seg"><button class:on={!whole} onclick={() => setHover(false)}>In to Out</button><button class:on={whole} onclick={() => setHover(true)}>Whole clip</button></div></div>
   <div class="row-set"><div class="tx"><b>Glass refraction</b><span>Liquid-glass distortion behind panels. Turn off to use a plain blur</span></div><input class="sw" type="checkbox" aria-label="Glass refraction" checked={lg} onchange={(e) => setLg(e.currentTarget.checked)} /></div>
 </Card>
 <Updates {fx} {theme} />

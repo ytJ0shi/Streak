@@ -151,22 +151,27 @@ pub struct SessionPid {
 /// captured), skip sessions whose tree *contains* a mapped root (would leak the mapped app into Rest,
 /// e.g. `steam.exe` above `cs2.exe`), skip Streak itself, and of the remainder keep only top-most PIDs
 /// (a descendant is inside its ancestor's tree). Active sessions win when the `cap` is exceeded.
+///
+/// `excluded_roots` (apps the user leaves out) get the same two rules as mapped roots: nothing inside
+/// their tree and nothing above them is captured. Mapped apps are unaffected.
 pub fn plan_system(
     procs: &ProcTable,
     sessions: &[SessionPid],
     mapped_roots: &[u32],
+    excluded_roots: &[u32],
     own_pid: u32,
     cap: usize,
 ) -> Vec<u32> {
-    let mut leaky: HashSet<u32> = HashSet::new(); // ancestors of mapped roots
-    for r in mapped_roots {
+    let skipped = || mapped_roots.iter().chain(excluded_roots);
+    let mut leaky: HashSet<u32> = HashSet::new(); // ancestors of mapped or excluded roots
+    for r in skipped() {
         leaky.extend(procs.ancestors(*r));
     }
     let cand: HashMap<u32, bool> = sessions
         .iter()
         .filter(|s| s.pid != own_pid && procs.contains(s.pid))
         .filter(|s| !leaky.contains(&s.pid))
-        .filter(|s| !mapped_roots.iter().any(|r| procs.in_tree(s.pid, *r)))
+        .filter(|s| !skipped().any(|r| procs.in_tree(s.pid, *r)))
         .fold(HashMap::new(), |mut m, s| {
             *m.entry(s.pid).or_insert(false) |= s.active;
             m
@@ -183,6 +188,7 @@ pub fn plan_system(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use streak_core::config::exe_matches;
 
     fn sess(pids: &[u32]) -> Vec<SessionPid> {
         pids.iter()
@@ -239,7 +245,7 @@ mod tests {
             (50, 1, "streak.exe"),
             (60, 1, "other.exe"),
         ]);
-        let plan = plan_system(&t, &sess(&[5, 6, 7, 8, 9, 50, 60, 999]), &[6], 50, 24);
+        let plan = plan_system(&t, &sess(&[5, 6, 7, 8, 9, 50, 60, 999]), &[6], &[], 50, 24);
         // steam leaks cs2 -> skipped; 6/7 mapped; 9 nested in 8; 50 is us; 999 dead
         assert_eq!(plan, vec![8, 60]);
     }
@@ -262,6 +268,66 @@ mod tests {
             },
         ];
         // process 1 has no session, so 2/3/4 are all top-most
-        assert_eq!(plan_system(&t, &s, &[], 0, 2), vec![3, 2]);
+        assert_eq!(plan_system(&t, &s, &[], &[], 0, 2), vec![3, 2]);
+    }
+
+    /// explorer(1) -> launcher(2) -> mixer(3) -> mixer helper(4); other(5); discord(6) -> plugin(7)
+    fn exclude_table() -> ProcTable {
+        ProcTable::from_entries(&[
+            (1, 0, "explorer.exe"),
+            (2, 1, "launcher.exe"),
+            (3, 2, "Mixer.exe"),
+            (4, 3, "mixerhelper.exe"),
+            (5, 1, "other.exe"),
+            (6, 1, "discord.exe"),
+            (7, 6, "plugin.exe"),
+        ])
+    }
+
+    fn roots(t: &ProcTable, names: &[&str]) -> Vec<u32> {
+        let list: Vec<String> = names.iter().map(|n| (*n).to_string()).collect();
+        t.roots_for(|e| exe_matches(&list, e))
+    }
+
+    #[test]
+    fn excluded_app_and_its_children_are_left_out() {
+        let t = exclude_table();
+        let ex = roots(&t, &["mixer.exe"]);
+        assert_eq!(ex, vec![3]);
+        let plan = plan_system(&t, &sess(&[3, 4, 5]), &[], &ex, 0, 24);
+        assert_eq!(plan, vec![5]);
+        // the helper is left out even if only it has a session
+        assert_eq!(plan_system(&t, &sess(&[4]), &[], &ex, 0, 24), vec![]);
+    }
+
+    #[test]
+    fn ancestors_of_an_excluded_app_are_not_captured() {
+        let t = exclude_table();
+        let ex = roots(&t, &["mixer.exe"]);
+        // capturing 1 or 2 would include the excluded tree; their other children still count
+        let plan = plan_system(&t, &sess(&[1, 2, 5]), &[], &ex, 0, 24);
+        assert_eq!(plan, vec![5]);
+    }
+
+    #[test]
+    fn mapped_app_keeps_its_track_when_also_excluded() {
+        let t = exclude_table();
+        let mapped = roots(&t, &["discord.exe"]);
+        let ex = roots(&t, &["discord.exe", "plugin.exe"]);
+        // discord's root stays a mapped root (the manager captures those), nothing of it is in Rest
+        assert_eq!(mapped, vec![6]);
+        let plan = plan_system(&t, &sess(&[5, 6, 7]), &mapped, &ex, 0, 24);
+        assert_eq!(plan, vec![5]);
+    }
+
+    #[test]
+    fn excluding_an_app_that_is_not_running_changes_nothing() {
+        let t = exclude_table();
+        let ex = roots(&t, &["absent.exe"]);
+        let s = sess(&[2, 4, 5]);
+        assert_eq!(
+            plan_system(&t, &s, &[], &ex, 0, 24),
+            plan_system(&t, &s, &[], &[], 0, 24)
+        );
     }
 }

@@ -1,6 +1,7 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 //! Streak UI: Tauri shell. Talks to `streak.exe` over the named pipe; edits the shared config file.
 
+mod audio_devices;
 mod editor;
 mod export;
 mod ff;
@@ -339,6 +340,7 @@ fn main() {
             list_monitors,
             monitor_thumbnail,
             list_running_apps,
+            audio_devices::list_audio_devices,
             start_recorder,
             take_pending_open,
             library::list_clips,
@@ -360,6 +362,7 @@ fn main() {
             export::export_estimate,
             export::export_start,
             export::export_cancel,
+            export::folder::folder_export_start,
             update::update_check,
             update::update_install,
         ])

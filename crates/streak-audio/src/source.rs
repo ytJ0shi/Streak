@@ -18,9 +18,11 @@ use wasapi::{
 pub(crate) enum SourceKind {
     /// INCLUDE capture of a process tree.
     Process { pid: u32 },
-    /// Capture device by friendly name, or the default capture device.
+    /// Capture device by friendly name, or the default capture device. With `output`, `device` names
+    /// a playback device that is recorded through loopback.
     Mic {
         device: Option<String>,
+        output: bool,
         channel: MicChannel,
         gain_db: f32,
     },
@@ -80,8 +82,11 @@ impl Drop for ActiveGuard<'_> {
     }
 }
 
-fn find_capture_device(en: &DeviceEnumerator, name: &str) -> Result<Device> {
-    let coll = en.get_device_collection(Direction::Capture)?;
+/// Buffer of a loopback stream (100 ns units): room to spare, the thread drains it every event.
+const LOOPBACK_BUFFER_HNS: i64 = 2_000_000;
+
+fn find_device(en: &DeviceEnumerator, name: &str, direction: Direction) -> Result<Device> {
+    let coll = en.get_device_collection(direction)?;
     let want = name.to_lowercase();
     let mut partial = None;
     for d in &coll {
@@ -97,7 +102,7 @@ fn find_capture_device(en: &DeviceEnumerator, name: &str) -> Result<Device> {
             partial = Some(d);
         }
     }
-    partial.with_context(|| format!("capture device '{name}' not found"))
+    partial.with_context(|| format!("{direction} device '{name}' not found"))
 }
 
 fn run(kind: &SourceKind, track: Track, shared: &Shared, stop: &AtomicBool) -> Result<()> {
@@ -106,6 +111,7 @@ fn run(kind: &SourceKind, track: Track, shared: &Shared, stop: &AtomicBool) -> R
         bail!("not a source track")
     };
     let mic = matches!(kind, SourceKind::Mic { .. });
+    let loopback = matches!(kind, SourceKind::Mic { output: true, .. });
     let mut watch: Option<(DeviceEnumerator, String)> = None;
     let (mut client, channels) = match kind {
         SourceKind::Process { pid } => (
@@ -114,8 +120,13 @@ fn run(kind: &SourceKind, track: Track, shared: &Shared, stop: &AtomicBool) -> R
         ),
         SourceKind::Mic { device, .. } => {
             let en = DeviceEnumerator::new()?;
+            let direction = if loopback {
+                Direction::Render
+            } else {
+                Direction::Capture
+            };
             let dev = match device {
-                Some(n) => find_capture_device(&en, n)?,
+                Some(n) => find_device(&en, n, direction)?,
                 None => en.get_default_device(Direction::Capture)?,
             };
             if device.is_none() {
@@ -124,8 +135,9 @@ fn run(kind: &SourceKind, track: Track, shared: &Shared, stop: &AtomicBool) -> R
             let c = dev.get_iaudioclient()?;
             let native = c.get_mixformat()?.get_nchannels() as usize;
             tracing::info!(
-                "mic '{}' ({native} ch)",
-                dev.get_friendlyname().unwrap_or_default()
+                "mic '{}' ({native} ch{})",
+                dev.get_friendlyname().unwrap_or_default(),
+                if loopback { ", output loopback" } else { "" }
             );
             (c, if native == 1 { 1 } else { 2 })
         }
@@ -133,11 +145,14 @@ fn run(kind: &SourceKind, track: Track, shared: &Shared, stop: &AtomicBool) -> R
     // Process loopback has no mix format: ask for 48 kHz f32 and let the engine convert.
     let fmt = WaveFormat::new(32, 32, SampleType::Float, SR as usize, channels, None);
     let block = fmt.get_blockalign() as usize;
-    let period = if mic {
+    let period = if loopback {
+        LOOPBACK_BUFFER_HNS
+    } else if mic {
         client.get_device_period()?.0
     } else {
         0
     };
+    // Capture on a render device's client is what turns on endpoint loopback.
     client.initialize_client(
         &fmt,
         Direction::Capture,
@@ -165,7 +180,7 @@ fn run(kind: &SourceKind, track: Track, shared: &Shared, stop: &AtomicBool) -> R
     };
     let mut pick = MicPicker::new();
     while !stop.load(Relaxed) {
-        let _ = ev.wait_for_event(50); // timeouts are normal for silent process streams
+        let _ = ev.wait_for_event(50); // timeouts are normal for silent process and loopback streams
         if let Some((en, id)) = &watch
             && last_watch.elapsed() > Duration::from_secs(2)
         {
@@ -189,6 +204,10 @@ fn run(kind: &SourceKind, track: Track, shared: &Shared, stop: &AtomicBool) -> R
             let frames = frames as usize;
             if frames == 0 {
                 continue;
+            }
+            // WASAPI: the content of a packet flagged silent is to be ignored.
+            if loopback && info.flags.silent {
+                buf[..frames * block].fill(0);
             }
             stereo.clear();
             for fr in buf[..frames * block].chunks_exact(block) {
@@ -287,6 +306,86 @@ impl MicPicker {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// Manual check on real hardware: records the default output through loopback for 2 s while a very
+    /// quiet tone plays for the first second.
+    /// `cargo test -p streak-audio loopback_records -- --ignored --nocapture`
+    #[test]
+    #[ignore = "needs an audio output device"]
+    fn loopback_records_the_default_output() {
+        let _ = initialize_mta().ok();
+        let en = DeviceEnumerator::new().unwrap();
+        let out = en.get_default_device(Direction::Render).unwrap();
+        // STREAK_LOOPBACK_DEVICE records another output (the tone still plays on the default one).
+        let name = std::env::var("STREAK_LOOPBACK_DEVICE")
+            .unwrap_or_else(|_| out.get_friendlyname().unwrap());
+        let shared = Arc::new(Shared::new());
+        let kind = SourceKind::Mic {
+            device: Some(name.clone()),
+            output: true,
+            channel: MicChannel::Mix,
+            gain_db: 0.0,
+        };
+        let mut h = spawn(kind, Track::Mic, shared.clone()).unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        let tone = std::thread::spawn(move || play_quiet_tone(Duration::from_secs(1)));
+        std::thread::sleep(Duration::from_millis(1800));
+        let idx = src_index(Track::Mic).unwrap();
+        let running = !h.is_done() && shared.counters[idx].active.load(Relaxed) == 1;
+        let stopping = Instant::now();
+        h.request_stop();
+        h.join();
+        let stop_took = stopping.elapsed();
+        tone.join().unwrap().unwrap();
+        let data = shared.accum[idx].lock().unwrap().drain(2 * SR as usize);
+        let nonzero = data
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .filter(|f| f[0] != 0.0)
+            .count();
+        let peak = data.iter().fold(0f32, |m, s| m.max(s.abs()));
+        println!(
+            "'{name}': {nonzero} non-silent frames, peak {peak:.5}, stop took {stop_took:?}, {} silence frames",
+            shared.counters[idx].silence_frames.load(Relaxed)
+        );
+        assert!(running, "loopback source ended with an error");
+        assert!(stop_took < Duration::from_millis(500));
+    }
+
+    fn play_quiet_tone(len: Duration) -> Result<()> {
+        let _ = initialize_mta().ok();
+        let dev = DeviceEnumerator::new()?.get_default_device(Direction::Render)?;
+        let mut client = dev.get_iaudioclient()?;
+        let fmt = WaveFormat::new(32, 32, SampleType::Float, SR as usize, 2, None);
+        client.initialize_client(
+            &fmt,
+            Direction::Render,
+            StreamMode::EventsShared {
+                autoconvert: true,
+                buffer_duration_hns: LOOPBACK_BUFFER_HNS,
+            },
+            None,
+        )?;
+        let ev = client.set_get_eventhandle()?;
+        let render = client.get_audiorenderclient()?;
+        client.start_stream()?;
+        let (start, mut n) = (Instant::now(), 0u64);
+        while start.elapsed() < len {
+            let frames = client.get_available_space_in_frames()? as usize;
+            let mut bytes = Vec::with_capacity(frames * 8);
+            for _ in 0..frames {
+                let s = 0.005 * (n as f32 * 440.0 * std::f32::consts::TAU / SR as f32).sin();
+                n += 1;
+                bytes.extend(s.to_le_bytes());
+                bytes.extend(s.to_le_bytes());
+            }
+            render.write_to_device(&bytes, None)?;
+            let _ = ev.wait_for_event(100);
+        }
+        client.stop_stream()?;
+        Ok(())
+    }
 
     #[test]
     fn auto_follows_the_active_channel() {
