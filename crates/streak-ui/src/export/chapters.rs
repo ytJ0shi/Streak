@@ -147,7 +147,8 @@ fn first_packets(text: &str) -> Vec<(u32, f64, f64)> {
     out
 }
 
-/// Runs ffmpeg over `input` args and `file`, copying the first packets of `map` to text.
+/// Runs ffmpeg over `input` args and `file`, copying the packets of `map` to text. Returns the first
+/// one of each stream.
 fn framecrc(input: &[&str], file: &Path, map: &[&str]) -> Result<Vec<(u32, f64, f64)>, String> {
     let o = ff::command()
         .args(["-v", "error"])
@@ -158,10 +159,6 @@ fn framecrc(input: &[&str], file: &Path, map: &[&str]) -> Result<Vec<(u32, f64, 
         .args([
             "-c",
             "copy",
-            "-frames:v",
-            "1",
-            "-frames:a",
-            "1",
             "-avoid_negative_ts",
             "disabled",
             "-f",
@@ -190,14 +187,21 @@ pub struct CopyStart {
     pub zero_s: f64,
 }
 
-/// Asks ffmpeg itself, with the input options of the export, so the seek is the same one.
+/// Asks ffmpeg itself, with the input options of the export, so the seek is the same one. Only a short
+/// piece after In is read. `-frames` limits are no alternative: with six audio streams ffmpeg can finish
+/// before the video packet is written.
 pub fn copy_start(clip: &Path, ss: &str, to: &str) -> Result<CopyStart, String> {
+    let parse = |v: &str| {
+        v.parse::<f64>()
+            .map_err(|_| "invalid selection".to_string())
+    };
+    let (at, to) = (parse(ss)?, parse(to)?);
+    let to = format!("{:.6}", to.min(at + 0.1));
     let packets = framecrc(
-        &["-ss", ss, "-to", to],
+        &["-ss", ss, "-to", &to],
         clip,
         &["-map", "0", "-map", "-0:d"],
     )?;
-    let at: f64 = ss.parse().map_err(|_| "invalid selection".to_string())?;
     let video = packets
         .iter()
         .find(|p| p.0 == 0)
@@ -211,7 +215,7 @@ pub fn copy_start(clip: &Path, ss: &str, to: &str) -> Result<CopyStart, String> 
 
 /// Presentation time (edit lists applied) of the first video frame of an exported file.
 pub fn first_video_time(file: &Path) -> Result<f64, String> {
-    Ok(framecrc(&["-copyts"], file, &["-map", "0:v:0"])?[0].2)
+    Ok(framecrc(&["-copyts"], file, &["-map", "0:v:0", "-frames:v", "1"])?[0].2)
 }
 
 #[cfg(test)]

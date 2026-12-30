@@ -56,7 +56,8 @@
   const micText = $derived(cfg.audio.mic_device ? (match ?? cfg.audio.mic_device) + (isOutput ? " (output)" : "") : "Default input device");
 </script>
 <Head title="Audio" sub="Map apps to tracks and set up your microphone." />
-<section class="glass md card" style="padding:16px 18px">
+<!-- z-index: the app menus reach over the cards below -->
+<section class="glass md card" style="padding:16px 18px;position:relative;z-index:1">
   <div class="card-h"><div><h2 class="h2">Audio tracks</h2><div class="sub" style="margin-top:2px">Each track is saved separately so you can mix or mute it in the editor.</div></div></div>
   <div style="margin:0 -18px -16px;border-top:1px solid var(--line-1)">
     <div class="tr"><span></span><span class="lbl">Track</span><span class="lbl">Apps mapped to it (exe names)</span><span></span></div>
@@ -93,7 +94,7 @@
   <Card title="Microphone">
     <div class="lbl" style="margin-bottom:8px">Device</div>
     <label class="field"><Icon n="mic" size={16} />
-      <select class="select" style="flex:1;min-width:0;border:0;background:transparent;color:inherit;font:inherit" value={selected} onfocus={loadDevices} onpointerdown={loadDevices} onchange={(e) => pickDevice(e.currentTarget.value)} aria-label="Microphone device">
+      <select class="select" style="flex:1;min-width:0;border:0;background:transparent;box-shadow:none;color:inherit;font:inherit" value={selected} onfocus={loadDevices} onpointerdown={loadDevices} onchange={(e) => pickDevice(e.currentTarget.value)} aria-label="Microphone device">
         <option value="">Default input device{devices?.defaultInput ? ` (${devices.defaultInput})` : ""}</option>
         {#if missing}<option value={selected}>{missing}</option>{/if}
         <optgroup label="Inputs">{#each devices?.inputs ?? [] as d (d.name)}<option value="in:{d.name}">{d.name}</option>{/each}</optgroup>
