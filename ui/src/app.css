@@ -16,8 +16,8 @@ html.no-lg{--glass-blur:blur(24px) saturate(165%);--glass-blur-strong:blur(40px)
 
 .layout{top:40px}
 .page{flex:1;min-height:0;overflow-y:auto;overflow-x:hidden;display:flex;flex-direction:column;gap:12px;padding:2px 4px 16px 0}
-.page::-webkit-scrollbar{width:8px}
-.page::-webkit-scrollbar-thumb{background:var(--s3);border-radius:4px}
+::-webkit-scrollbar{width:8px}
+::-webkit-scrollbar-thumb{background:var(--s3);border-radius:4px}
 .glass.md.card{padding:16px 18px}
 .card-h{display:flex;justify-content:space-between;align-items:flex-start;margin-bottom:12px}
 .grid2{display:flex;gap:12px;align-items:stretch}
@@ -40,7 +40,7 @@ html.no-lg{--glass-blur:blur(24px) saturate(165%);--glass-blur-strong:blur(40px)
 .rec-field{display:flex;align-items:center;gap:8px;min-width:300px;height:38px;padding:0 12px;border-radius:11px;background:rgba(0,0,0,.28);border:1px solid var(--accent-line);animation:glowpulse 1.8s var(--ease-in-out) infinite}
 .ticks{display:flex;justify-content:space-between;font-size:11px;color:var(--t3);margin-top:2px;padding:0 2px}
 .dropdown{position:relative;display:inline-block}
-.dropdown .menu{position:absolute;z-index:20;top:30px;left:0;min-width:200px;max-height:240px;overflow:auto;padding:4px;border-radius:12px;background:var(--glass-fill-strong);border:1px solid var(--line-2);box-shadow:var(--sh-3)}
+.dropdown .menu{position:absolute;z-index:20;top:30px;left:0;min-width:200px;max-height:240px;overflow:auto;padding:4px;border-radius:12px;background:#171822;border:1px solid var(--line-2);box-shadow:var(--sh-3)}
 .dropdown .menu button{display:block;width:100%;text-align:left;padding:6px 10px;border:0;border-radius:8px;background:none;color:var(--t1);font-size:12.5px;cursor:default}
 .dropdown .menu button:hover{background:var(--s3)}
 .savebar{position:sticky;bottom:0;display:flex;align-items:center;gap:10px;padding:10px 14px;border-radius:var(--r-md);justify-content:flex-end}

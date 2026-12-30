@@ -1,14 +1,16 @@
 <script lang="ts">
-  import { onMount, onDestroy, untrack } from "svelte";
+  import { onMount, onDestroy, untrack, tick as flush } from "svelte";
   import Icon from "../lib/Icon.svelte";
   import Toggle from "../lib/Toggle.svelte";
   import OverlayLayer from "../lib/OverlayLayer.svelte";
+  import ConfirmDelete from "../lib/ConfirmDelete.svelte";
+  import { lib, forget } from "../lib/libraryStore.svelte";
   import {
-    editorOpen, exportEstimate, exportStart, exportCancel, copyFileToClipboard, revealPath, onExportEvent, fileUrl,
+    editorOpen, listClips, deleteClip, exportEstimate, exportStart, exportCancel, copyFileToClipboard, revealPath, onExportEvent, fileUrl,
     type EditorInfo, type ExportEstimate, type ExportReq, type Preset, type Rect,
   } from "../lib/api";
 
-  let { name, onback }: { name: string; onback: () => void } = $props();
+  let { name, onback, onopen }: { name: string; onback: () => void; onopen: (name: string) => void } = $props();
 
   type Lane = { index: number; title: string; icon: string; peaks: number[]; gain: number; muted: boolean; solo: boolean; ok: boolean };
   const LANES: Record<number, [string, string]> = { 1: ["Game", "game"], 2: ["Discord", "voice"], 3: ["Music", "music"], 4: ["Mic", "mic"], 5: ["System", "system"] };
@@ -140,7 +142,7 @@
 
   function tick() {
     if (!video || !playing) return;
-    cur = video.currentTime;
+    if (video.readyState) cur = video.currentTime;
     if (loop && cur >= outS) seek(inS);
     raf = requestAnimationFrame(tick);
   }
@@ -148,6 +150,7 @@
     if (!video || !info) return;
     if (cur >= outS - 0.05 || cur >= dur - 0.05) seek(inS);
     ctx?.resume();
+    if (!video.readyState) video.currentTime = cur; // not loaded yet: sets where it will start
     video.play().catch(() => {});
     startSources(video.currentTime);
     playing = true;
@@ -166,7 +169,7 @@
     clearInterval(watchdog);
     video?.pause();
     stopSources();
-    if (video) cur = video.currentTime;
+    if (video?.readyState) cur = video.currentTime;
   }
   let flash = $state(false);
   let flashT: ReturnType<typeof setTimeout> | undefined;
@@ -184,7 +187,8 @@
   const step = (d: number) => { flash = false; pause(); seek(cur + d / (info?.fps || 30)); };
 
   // ---- open / persistence ----
-  onMount(async () => {
+  async function load() {
+    error = "";
     try {
       const i = await editorOpen(name);
       if (destroyed) return;
@@ -211,17 +215,25 @@
       loaded = true;
       decodeAll(i);
     } catch (e) { error = String(e); }
+  }
+  onMount(() => {
+    load();
+    lib.last = name;
+    // Opened from the toast or tray: previous/next go through all clips, which may not be listed yet.
+    if (!lib.order.includes(name)) listClips().then((c) => (lib.clips = c)).catch(() => {});
   });
   async function decodeAll(i: EditorInfo) {
-    ctx = new AudioContext({ latencyHint: "playback" });
-    gainNodes = lanes.map((l) => { const g = ctx!.createGain(); g.gain.value = effGain(l); g.connect(ctx!.destination); return g; });
-    buffers = await Promise.all(lanes.map(async (l, k) => {
+    const ac = (ctx = new AudioContext({ latencyHint: "playback" }));
+    gainNodes = lanes.map((l) => { const g = ac.createGain(); g.gain.value = effGain(l); g.connect(ac.destination); return g; });
+    const decoded = await Promise.all(lanes.map(async (l, k) => {
       const t = i.tracks.find((x) => x.index === l.index)!;
       try {
         const ab = await (await fetch(fileUrl(t.filePath))).arrayBuffer();
-        return await ctx!.decodeAudioData(ab);
-      } catch { lanes[k].ok = false; return null; }
+        return await ac.decodeAudioData(ab);
+      } catch { if (ctx === ac) lanes[k].ok = false; return null; }
     }));
+    if (ctx !== ac) return; // released meanwhile
+    buffers = decoded;
     if (playing && video) startSources(video.currentTime);
   }
 
@@ -256,6 +268,7 @@
 
   // ---- keyboard ----
   function onkey(e: KeyboardEvent) {
+    if (ask) { if (e.key === "Escape") ask = false; return; }
     const t = e.target as HTMLElement;
     if (t.tagName === "INPUT" && (t as HTMLInputElement).type !== "range" && (t as HTMLInputElement).type !== "checkbox") return;
     if (t.tagName === "BUTTON" && (e.key === " " || e.key === "Enter")) return;
@@ -378,40 +391,84 @@
   }
   const mb = (b: number) => (b >= 1073741824 ? `${(b / 1073741824).toFixed(2)} GB` : `${(b / 1048576).toFixed(1)} MB`);
 
-  onDestroy(() => {
-    destroyed = true;
+  // Stops playback and lets go of every media file.
+  function release() {
+    playing = false;
     cancelAnimationFrame(raf);
     clearInterval(watchdog);
     clearTimeout(estTimer);
-    unExport?.();
+    estSeq++;
     stopSources();
     for (const el of elements) if (el) { el.removeAttribute("src"); el.load(); }
+    elements = [];
     if (video) { video.pause(); video.removeAttribute("src"); video.load(); }
     ctx?.close().catch(() => {});
+    ctx = null; buffers = []; gainNodes = [];
+  }
+  onDestroy(() => {
+    destroyed = true;
+    unExport?.();
+    release();
   });
+
+  // ---- previous / next / delete ----
+  // The clips the library showed when this one was opened, else all of them.
+  const order = $derived(lib.order.includes(name) ? lib.order : lib.clips.map((c) => c.name));
+  const at = $derived(order.indexOf(name));
+  let ask = $state(false), deleting = $state(false), delErr = $state("");
+  const locked = $derived(phase === "running" || deleting);
+  const lockTip = (tip: string) => (phase === "running" ? "Wait for the export to finish" : tip);
+  async function doDelete() {
+    ask = false;
+    if (locked) return;
+    deleting = true; delErr = "";
+    const next = at < 0 ? undefined : (order[at + 1] ?? order[at - 1]);
+    // Windows may refuse to remove a file that is still open.
+    loaded = false;
+    release();
+    info = null; // unmounts the video and the overlay
+    await flush();
+    try { await deleteClip(name); }
+    catch (e) {
+      delErr = String(e); deleting = false;
+      if (!destroyed) await load();
+      return;
+    }
+    forget(name);
+    if (destroyed) return;
+    if (next) onopen(next); else onback();
+  }
 </script>
 
 <svelte:window onkeydown={onkey} />
 
-<div class="ed">
+<div class="ed" inert={ask}>
   <div class="row head">
     <button class="ibtn bd" title="Back to library (Esc)" aria-label="Back" onclick={onback}><Icon n="arrow-left" size={18} /></button>
-    <div style="min-width:0">
+    <div class="row" style="gap:4px;flex:none">
+      <button class="ibtn bd" title={lockTip("Previous clip")} aria-label="Previous clip" disabled={locked || at <= 0} onclick={() => onopen(order[at - 1])}><span class="flip"><Icon n="chev-r" size={16} /></span></button>
+      <span class="num sub pos">{at < 0 ? "–" : `${at + 1} / ${order.length}`}</span>
+      <button class="ibtn bd" title={lockTip("Next clip")} aria-label="Next clip" disabled={locked || at < 0 || at >= order.length - 1} onclick={() => onopen(order[at + 1])}><Icon n="chev-r" size={16} /></button>
+    </div>
+    <div style="min-width:0;flex:1">
       <h1 class="h1" style="white-space:nowrap;overflow:hidden;text-overflow:ellipsis">{name}</h1>
       {#if info}<div class="sub">{info.width}×{info.height} · {Math.round(info.fps)} fps · {info.videoCodec.toUpperCase()} · {mmss(dur)}{#if info.markers.length} · {info.markers.length} events{/if}</div>{/if}
     </div>
+    <button class="ibtn bd" title={lockTip("Delete clip")} aria-label="Delete clip" disabled={locked} onclick={() => { pause(); ask = true; }}><Icon n="trash" size={16} /></button>
   </div>
 
+  {#if delErr}<div class="note warn"><span>{delErr}</span></div>{/if}
   {#if error}
     <div class="note warn"><span>{error}</span></div>
   {:else if !info}
-    <div class="sub" style="padding:40px;text-align:center">Opening clip…</div>
+    <div class="sub" style="padding:40px;text-align:center">{deleting ? "Deleting clip…" : "Opening clip…"}</div>
   {:else}
     <div class="body">
       <div class="left">
         <div class="vid">
           <!-- svelte-ignore a11y_media_has_caption -->
           <video bind:this={video} muted playsinline preload="auto" onclick={toggle}
+            onloadedmetadata={() => seek(cur)}
             onseeked={() => { if (video && !playing) cur = video.currentTime; }}
             onended={() => { if (loop) { seek(inS); play(); } else pause(); }}></video>
           {#if info.overlay && overlayRect && overlayOn && video}
@@ -544,9 +601,14 @@
   {/if}
 </div>
 
+{#if ask}<ConfirmDelete names={[name]} oncancel={() => (ask = false)} onconfirm={doDelete} />{/if}
+
 <style>
   .ed { display: flex; flex-direction: column; gap: 10px; flex: 1; min-height: 0; padding: 0 4px 12px 0; }
   .head { gap: 12px; }
+  .head .ibtn:disabled { opacity: 0.4; }
+  .flip { display: grid; rotate: 180deg; }
+  .pos { min-width: 52px; text-align: center; }
   .body { display: grid; grid-template-columns: minmax(0, 1fr) 300px; gap: 12px; flex: 1; min-height: 0; }
   .left { display: flex; flex-direction: column; gap: 10px; min-width: 0; min-height: 0; }
   .vid { position: relative; flex: 1; min-height: 160px; border-radius: 14px; overflow: hidden; background: #05060a; border: 1px solid var(--line-2); }

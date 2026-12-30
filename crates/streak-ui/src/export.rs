@@ -1,6 +1,9 @@
 //! Export: size-targeted Discord/YouTube re-encodes and stream-copy "Original" cuts via a bundled
 //! `ffmpeg.exe` child process, with progress, cancel and estimates.
 
+mod chapters;
+pub mod folder;
+
 use crate::editor::{self, Layer, Rect};
 use crate::{ff, library, media};
 use serde::{Deserialize, Serialize};
@@ -424,6 +427,12 @@ fn overlay_graph(r: Rect) -> String {
     )
 }
 
+/// `-ss` and `-to` of a stream copy. Microseconds: rounded to milliseconds, an In on a keyframe could
+/// fall before it and start the copy one keyframe earlier.
+fn copy_range(req: &ExportRequest) -> (String, String) {
+    (format!("{:.6}", req.in_s), format!("{:.6}", req.out_s))
+}
+
 fn os(s: impl Into<OsString>) -> OsString {
     s.into()
 }
@@ -438,19 +447,32 @@ fn build_args(
     video_kbps: u32,
     enc: &str,
     hw: bool,
+    meta: Option<&Path>,
 ) -> Vec<OsString> {
     let dur = out_dur(req);
     let speed = speed_of(req);
     let mut a: Vec<OsString> = ["-v", "error", "-progress", "pipe:1", "-nostats"]
         .map(os)
         .into();
+    // The chapters are always our own: the source's are in source time and uncut.
+    let chapter_input = |a: &mut Vec<OsString>| {
+        if let Some(m) = meta {
+            a.extend(["-protocol_whitelist", "file", "-f", "ffmetadata", "-i"].map(os));
+            a.push(m.into());
+        }
+    };
+    let chapter_map = |index: usize| {
+        let i = meta.map_or_else(|| "-1".into(), |_| index.to_string());
+        [os("-map_chapters"), os(i)]
+    };
     if pl.copy {
+        let (ss, to) = copy_range(req);
         a.extend(
             [
                 "-ss".into(),
-                format!("{:.3}", req.in_s),
+                ss,
                 "-to".into(),
-                format!("{:.3}", req.out_s),
+                to,
                 "-protocol_whitelist".into(),
                 "file".into(),
                 "-f".into(),
@@ -460,21 +482,11 @@ fn build_args(
             .map(os),
         );
         a.push(clip.into());
-        a.extend(
-            [
-                "-map",
-                "0",
-                "-c",
-                "copy",
-                "-map_chapters",
-                "0",
-                "-avoid_negative_ts",
-                "make_zero",
-                "-movflags",
-                "+faststart",
-            ]
-            .map(os),
-        );
+        chapter_input(&mut a);
+        // No data streams: that is where the demuxer shows the source's chapter track.
+        a.extend(["-map", "0", "-map", "-0:d", "-c", "copy"].map(os));
+        a.extend(chapter_map(1));
+        a.extend(["-avoid_negative_ts", "make_zero", "-movflags", "+faststart"].map(os));
         a.push(out.into());
         return a;
     }
@@ -512,6 +524,8 @@ fn build_args(
         );
         a.push(clip.into());
     }
+    chapter_input(&mut a);
+    a.extend(chapter_map(if overlay.is_some() { 2 } else { 1 }));
     a.extend(["-t".into(), format!("{dur:.3}")].map(os));
     let mut vf = overlay.map_or_else(|| "[0:v:0]".into(), overlay_graph);
     if speed != 1.0 {
@@ -726,15 +740,11 @@ pub fn run_export(
     let mut req = req.clone();
     let src = source(clips, &req.name)?;
     validate(&mut req, &src)?;
-    let pl = plan(&req, &src);
-    let dur = out_dur(&req);
     let clip = clips.join(&req.name);
     let exports = clips.join("Exports");
     std::fs::create_dir_all(&exports).map_err(|e| e.to_string())?;
     let stem = req.name.trim_end_matches(".mp4");
     let final_path = unique_path(&exports, stem, req.preset.suffix());
-    let tmp = final_path.with_extension("partial.mp4");
-    let _ = std::fs::remove_file(&tmp);
 
     let started = Instant::now();
     let mut last = 0.0f64;
@@ -748,7 +758,53 @@ pub fn run_export(
         };
         prog(p, eta);
     };
+    let out = export_to(&clip, &src, &req, &final_path, job, &mut report)?;
+    Ok((final_path, out.size))
+}
 
+struct Exported {
+    size: u64,
+    /// Source time at which the exported file starts.
+    start_s: f64,
+    game: String,
+    /// The markers of the selection, in seconds of the exported file.
+    markers: Vec<chapters::Marker>,
+}
+
+/// One validated request into `final_path`, with chapters for the markers of the selection. Leaves
+/// nothing behind on failure or cancel.
+fn export_to(
+    clip: &Path,
+    src: &Source,
+    req: &ExportRequest,
+    final_path: &Path,
+    job: &Job,
+    report: &mut dyn FnMut(f64),
+) -> Result<Exported, String> {
+    if job.is_cancelled() {
+        return Err("cancelled".into());
+    }
+    let pl = plan(req, src);
+    let dur = out_dur(req);
+    let speed = speed_of(req);
+    let tmp = final_path.with_extension("partial.mp4");
+    let _ = std::fs::remove_file(&tmp);
+
+    // A stream copy starts at a keyframe at or before In, so its time 0 is earlier than In.
+    let copy = if pl.copy {
+        let (ss, to) = copy_range(req);
+        Some(chapters::copy_start(clip, &ss, &to)?)
+    } else {
+        None
+    };
+    let mut start_s = copy.map_or(req.in_s, |c| c.zero_s);
+    let sidecar = library::sidecar(clip);
+    let cut = |start| chapters::cut(&sidecar.markers, req.in_s, req.out_s, start, speed);
+    let len = if pl.copy { req.out_s - start_s } else { dur };
+    let meta = chapters::ffmetadata(&cut(start_s), len)
+        .map(|t| chapters::MetaFile::write(&t))
+        .transpose()?;
+    let meta = meta.as_ref().map(|m| m.0.as_path());
     let chain: Vec<(&'static str, bool)> = if pl.copy {
         vec![("copy", false)]
     } else {
@@ -760,8 +816,8 @@ pub fn run_export(
     let mut ok: Option<(&'static str, bool)> = None;
     let mut last_err = String::new();
     for (enc, hw) in chain {
-        let args = build_args(&clip, &tmp, &req, &src, &pl, pl.video_kbps, enc, hw);
-        match run_ffmpeg(&args, dur, job, &mut report) {
+        let args = build_args(clip, &tmp, req, src, &pl, pl.video_kbps, enc, hw, meta);
+        match run_ffmpeg(&args, dur, job, report) {
             Ok(()) => {
                 ok = Some((enc, hw));
                 break;
@@ -785,8 +841,8 @@ pub fn run_export(
     {
         let k = (f64::from(pl.video_kbps) * limit / size as f64 * 0.95).max(100.0) as u32;
         let retry = tmp.with_extension("retry.mp4");
-        let args = build_args(&clip, &retry, &req, &src, &pl, k, enc, hw);
-        match run_ffmpeg(&args, dur, job, &mut report) {
+        let args = build_args(clip, &retry, req, src, &pl, k, enc, hw, meta);
+        match run_ffmpeg(&args, dur, job, report) {
             Ok(()) => {
                 let _ = std::fs::remove_file(&tmp);
                 std::fs::rename(&retry, &tmp).map_err(|e| e.to_string())?;
@@ -803,8 +859,23 @@ pub fn run_export(
             }
         }
     }
-    std::fs::rename(&tmp, &final_path).map_err(|e| e.to_string())?;
-    Ok((final_path, size))
+    std::fs::rename(&tmp, final_path).map_err(|e| e.to_string())?;
+    // What the file actually does: its first video frame is the source keyframe.
+    if let Some(c) = copy
+        && let Ok(t) = chapters::first_video_time(final_path)
+    {
+        start_s = c.keyframe_s - t;
+    }
+    let game = sidecar
+        .game
+        .clone()
+        .unwrap_or_else(|| library::parse_name(&req.name).0);
+    Ok(Exported {
+        size,
+        start_s,
+        markers: cut(start_s),
+        game,
+    })
 }
 
 #[tauri::command]
@@ -1039,6 +1110,7 @@ mod tests {
             5000,
             "h264_mf",
             hw,
+            None,
         )
         .into_iter()
         .map(|a| a.to_string_lossy().into_owned())
@@ -1047,6 +1119,46 @@ mod tests {
 
     fn graph(a: &[String]) -> &str {
         &a[a.iter().position(|x| x == "-filter_complex").unwrap() + 1]
+    }
+
+    #[test]
+    fn chapters_come_from_the_last_input() {
+        let cmd = |preset, overlay| {
+            let r = req(preset, overlay, 0.0, 6.0);
+            let s = src(true);
+            build_args(
+                Path::new("c.mp4"),
+                Path::new("o.mp4"),
+                &r,
+                &s,
+                &plan(&r, &s),
+                5000,
+                "h264_mf",
+                false,
+                Some(Path::new("m.txt")),
+            )
+            .into_iter()
+            .map(|a| a.to_string_lossy().into_owned())
+            .collect::<Vec<_>>()
+        };
+        for (preset, overlay, index) in [
+            (Preset::Original, true, "1"),
+            (Preset::Youtube, false, "1"),
+            (Preset::Youtube, true, "2"),
+        ] {
+            let a = cmd(preset, overlay);
+            assert_eq!(after(&a, "-map_chapters"), index);
+            let inputs: Vec<&str> = a
+                .windows(2)
+                .filter(|w| w[0] == "-i")
+                .map(|w| w[1].as_str())
+                .collect();
+            assert_eq!(inputs.len(), index.parse::<usize>().unwrap() + 1);
+            assert_eq!(inputs.last(), Some(&"m.txt"));
+        }
+        let original = args(&req(Preset::Original, false, 1.0, 5.0), &src(false), false);
+        assert_eq!(after(&original, "-map_chapters"), "-1");
+        assert_eq!(after(&original, "-ss"), "1.000000");
     }
 
     #[test]
@@ -1103,6 +1215,7 @@ mod tests {
             900,
             "h264_amf",
             true,
+            None,
         )
         .into_iter()
         .map(|a| a.to_string_lossy().into_owned())
@@ -1160,7 +1273,7 @@ mod tests {
     fn normal_speed_keeps_the_command() {
         let mut r = req(Preset::Youtube, false, 1.0, 5.0);
         let want = "-v error -progress pipe:1 -nostats -ss 1.000 -protocol_whitelist file -f mov \
-                    -i c.mp4 -t 4.000 -filter_complex [0:v:0]format=nv12[v];[0:a:0]volume=1.0000[a] \
+                    -i c.mp4 -map_chapters -1 -t 4.000 -filter_complex [0:v:0]format=nv12[v];[0:a:0]volume=1.0000[a] \
                     -map [v] -map [a] -c:a aac -b:a 192k -ac 2 -c:v h264_mf -b:v 5000k \
                     -tag:v hvc1 -g 120 -movflags +faststart o.mp4";
         for keep_pitch in [true, false] {
@@ -1231,6 +1344,7 @@ mod tests {
                     900,
                     "h264_mf",
                     false,
+                    None,
                 )
                 .into_iter()
                 .map(|a| a.to_string_lossy().into_owned())
@@ -1443,6 +1557,21 @@ mod tests {
         let late = "Streak_Late_2026-01-01_00-00-00.mp4";
         make_clip(&dir, full, "0", "6");
         make_clip(&dir, late, "2", "2");
+        std::fs::write(
+            dir.join(late).with_extension("json"),
+            r#"{"markers":[{"kind":"kill","t":3.5}]}"#,
+        )
+        .unwrap();
+        let chapters = |f: &Path| {
+            String::from_utf8(ffmpeg(&[
+                "-i",
+                &f.to_string_lossy(),
+                "-f",
+                "ffmetadata",
+                "-",
+            ]))
+            .unwrap()
+        };
 
         let export = |name: &str, preset, overlay, i: f64, o: f64| {
             let mut r = req(preset, overlay, i, o);
@@ -1507,6 +1636,9 @@ mod tests {
         // Trimmed: clip 1..5 s, so the layer is at 1..3 s of the output.
         let f = export(late, Preset::Youtube, true, 1.0, 5.0);
         assert!((frames(&f) - 4.0).abs() < 0.1);
+        // With the layer as second input, the chapters are the third.
+        let c = chapters(&f);
+        assert!(c.contains("START=2500\nEND=4000\ntitle=Kill"), "{c}");
         for (t, on) in [
             (0.9, false),
             (1.1, true),
@@ -1553,7 +1685,7 @@ mod tests {
         };
         let run = |r: &ExportRequest, enc: &str, hw: bool, file: &str| {
             let out = dir.join(file);
-            let a = build_args(&dir.join(late), &out, r, &s, &pl, 4000, enc, hw);
+            let a = build_args(&dir.join(late), &out, r, &s, &pl, 4000, enc, hw, None);
             if let Err(RunErr::Failed(e)) = run_ffmpeg(&a, 6.0, &Job::default(), &mut |_| {}) {
                 panic!("{e}");
             }

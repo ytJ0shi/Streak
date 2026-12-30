@@ -4,6 +4,8 @@ export const upd = $state({
   auto: true,
   /** Newer version, if the last check found one. */
   version: null as string | null,
+  /** Its release notes, if the manifest has any. */
+  notes: null as string | null,
   busy: "" as "" | "checking" | "installing",
   checked: false,
   percent: null as number | null,
@@ -16,7 +18,9 @@ export async function checkForUpdate(quiet = false) {
   upd.busy = "checking";
   upd.error = "";
   try {
-    upd.version = await updateCheck();
+    const found = await updateCheck();
+    upd.version = found?.version ?? null;
+    upd.notes = found?.notes ?? null;
     upd.checked = true;
   } catch (e) {
     if (!quiet) upd.error = String(e);
